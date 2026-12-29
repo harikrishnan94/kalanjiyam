@@ -1,0 +1,430 @@
+// The API of a Kalanjiyam cluster. This file is its only description, and the
+// comments are part of the contract. It does not cover how a connection
+// separates one message from the next.
+//
+// Keys and values
+//
+//   A key has 1 byte to 2 KiB. All keys are in one order, compared byte by byte
+//   as unsigned numbers. A value has 0 bytes to 64 MiB, and its content means
+//   nothing to the servers, except for Add.
+//
+//   Values are not inside the messages. They follow the message as raw bytes,
+//   one after the other, in the order in which the message lists their sizes.
+//   No other bytes follow a message.
+//
+// Versions
+//
+//   Every commit gets a version, a number above 0. All keys that one request
+//   writes get the same version. A later commit to the same key gets a higher
+//   one. Use versions only to compare them and to send them back to the same
+//   cluster.
+//
+// Read transactions
+//
+//   A read returns the state at one version, across all shards: every commit up
+//   to that version and none after it. A read that names no version sees every
+//   write that was answered before the read was sent, no matter which client
+//   sent that write.
+//
+//   A transaction with several reads names no version in the first one, and
+//   sends the read_version of that reply as at_version in all others. This
+//   gives snapshot isolation. To let other machines read the same snapshot,
+//   send them the version. They need nothing else.
+//
+//   A version can be read for 10 minutes after it was the latest one. A
+//   transaction that needs up to 30 minutes gets its version from BeginRead.
+//   After that a read at this version can fail with VERSION_TOO_OLD. It never
+//   returns newer or incomplete data. There is nothing to renew or close.
+//
+// Write transactions
+//
+//   A write transaction is one Write request, on any keys of any shards. It
+//   applies completely or not at all. At the moment it commits, all of its
+//   conditions hold and all of its sums are right: no other commit comes in
+//   between. This is stronger than read committed in SQL. Two writes to the
+//   same key do not make each other fail, unless a condition says so.
+//
+//   No request both reads and writes. To change what was read, send a Write
+//   with conditions on it. To build a transaction that reads and writes in
+//   several steps, read everything at one version, and then send one Write with
+//   range_unchanged since that version:
+//
+//     - for every key that it writes: snapshot isolation, the first to commit
+//       wins
+//     - also for every key and range that it read: serializable
+//
+//   When a write or an upload is answered, the data survives the failures that
+//   the cluster is set up for.
+//
+// Sending requests
+//
+//   Any node accepts any request and gives the same answer. The servers
+//   coordinate every transaction, so a client needs to know nothing about
+//   shards. A RouteHint only saves time.
+//
+//   Every request has a deadline. Until then, a client repeats a request that
+//   got no answer or got UNAVAILABLE. This is always safe, for a Write as long
+//   as its WriteId stays the same.
+//
+// A field that is left out has the value 0, false, or empty. Each comment says
+// what that means.
+syntax = "proto3";
+
+package kalanjiyam.v1;
+
+// A failed request is answered with Error.
+service Kalanjiyam {
+  // The first call on every connection.
+  rpc Hello(HelloRequest) returns (HelloReply);
+
+  // Begins a read transaction that needs more than 10 minutes. Any other one
+  // begins with its first read.
+  rpc BeginRead(BeginReadRequest) returns (BeginReadReply);
+
+  // Reads keys: whole values, parts of them, or only versions and sizes.
+  rpc Read(ReadRequest) returns (ReadReply);
+
+  // Reads a range of keys in order, one page for each call.
+  rpc Scan(ScanRequest) returns (ScanReply);
+
+  // Divides a range into pieces, so that many machines can scan it at once.
+  rpc SplitRange(SplitRangeRequest) returns (SplitRangeReply);
+
+  // Stores one value without making it visible. A later Write puts it into its
+  // key. A write with many large values then stays small, makes all of them
+  // visible at once, and can be repeated without sending them again.
+  rpc Upload(UploadRequest) returns (UploadReply);
+
+  // Checks conditions and changes keys, all or nothing.
+  rpc Write(WriteRequest) returns (WriteReply);
+}
+
+message Error {
+  enum Kind {
+    // Treat this, and any number that is not listed here, as INTERNAL.
+    KIND_UNSPECIFIED = 0;
+    // The request is malformed or breaks a limit. Do not repeat it.
+    INVALID_ARGUMENT = 1;
+    // The time limit of the transaction is over. Start again at a new version.
+    VERSION_TOO_OLD = 2;
+    // Only for a write: an upload that it names has expired, was used by
+    // another write, or was made for another key. Nothing was written. Upload
+    // again.
+    NO_SUCH_UPLOAD = 3;
+    // The servers cannot answer now, for example because a shard moves or they
+    // are busy. Send the same request again after retry_after_ms. This does not
+    // say whether a write was applied.
+    UNAVAILABLE = 4;
+    // Time ran out. A write was not applied and never will be.
+    DEADLINE_EXCEEDED = 5;
+    // Only for a write: the servers no longer know whether it was applied.
+    OUTCOME_UNKNOWN = 6;
+    // A bug or damaged data. A write may have been applied.
+    INTERNAL = 7;
+  }
+
+  Kind kind = 1;
+  // For people. Programs must not depend on its text.
+  string message = 2;
+  uint64 retry_after_ms = 3;
+}
+
+message HelloRequest {
+  // For the servers' logs, for example "go/1.0.0".
+  string client_name = 1;
+}
+
+message HelloReply {
+  // The same for every node of a cluster, and different for every cluster.
+  bytes cluster_id = 1;
+  // The servers' clock, in microseconds since 1970. The client adds the time
+  // that has passed since this reply to compute WriteId.commit_by_us. It says
+  // Hello again every few minutes, so its own clock does not have to be right.
+  uint64 cluster_time_us = 2;
+  // The newest revision of this file that every node supports. Do not send a
+  // field that a later revision added.
+  uint32 schema_revision = 3;
+}
+
+// The keys from begin up to, but not including, end. Both can be 1 byte longer
+// than a key.
+message KeyRange {
+  bytes begin = 1;
+  // Empty: no upper end.
+  bytes end = 2;
+}
+
+// Says which node holds these keys. Later requests for them are faster if they
+// go there. A hint can be out of date, and a client can ignore it.
+message RouteHint {
+  KeyRange range = 1;
+  // Host and port.
+  string address = 2;
+}
+
+message ValueInfo {
+  // The version of the write that stored the value. 0: the key is absent.
+  uint64 version = 1;
+  // The size of the whole value, also when only a part of it follows.
+  uint64 size = 2;
+  // How many bytes of the value follow the message.
+  uint64 sent_bytes = 3;
+}
+
+message BeginReadRequest {
+  // How long the transaction may run, at most 30 minutes. It cannot be
+  // extended.
+  uint64 limit_ms = 1;
+}
+
+message BeginReadReply {
+  // The latest version. Send it as at_version in every read.
+  uint64 read_version = 1;
+  // How long the version can be read, counted from now.
+  uint64 limit_ms = 2;
+}
+
+message ReadRequest {
+  // At most 10,000. The same key can appear more than once, for example to read
+  // two parts of its value.
+  repeated KeyRead reads = 1;
+  // 0: the latest version.
+  uint64 at_version = 2;
+  // Return only versions and sizes.
+  bool omit_values = 3;
+}
+
+message KeyRead {
+  bytes key = 1;
+  // The part of the value to return. A part that goes beyond the end is cut
+  // short, and one that begins there is empty.
+  uint64 offset = 2;
+  // 0: up to the end of the value.
+  uint64 length = 3;
+}
+
+message ReadReply {
+  // Send this as at_version to read the same snapshot again.
+  uint64 read_version = 1;
+  // The first results, in the order of the request, with at most 64 MiB of
+  // values. There is always at least one. If there are fewer than reads, ask
+  // for the others at read_version.
+  repeated ValueInfo values = 2;
+  repeated RouteHint routes = 3;
+}
+
+message ScanRequest {
+  KeyRange range = 1;
+  // From the last key to the first.
+  bool reverse = 2;
+  // 0: the latest version.
+  uint64 at_version = 3;
+  // Return only keys, versions, and sizes.
+  bool omit_values = 4;
+  // The most entries in the reply. 0: no limit.
+  uint64 max_entries = 5;
+  // The most bytes of keys and values in the reply. If the first entry alone is
+  // larger, the reply has that one entry. 0: the servers choose. They never
+  // send more than 64 MiB of values.
+  uint64 max_bytes = 6;
+}
+
+message ScanReply {
+  uint64 read_version = 1;
+  repeated ScanEntry entries = 2;
+  // The part of the range that is still to be read. Not set: the scan is
+  // complete. A reply can have no entries and still set this.
+  //
+  // To go on, on this machine or another one, scan this range at read_version.
+  // No key is then missed or returned twice, also when shards split, merge, or
+  // move in the meantime.
+  KeyRange remaining = 3;
+  repeated RouteHint routes = 4;
+}
+
+message ScanEntry {
+  bytes key = 1;
+  ValueInfo value = 2;
+}
+
+message SplitRangeRequest {
+  KeyRange range = 1;
+  // 1 to 10,000. Ask for a few times more pieces than workers, so that one slow
+  // worker does not hold up the rest.
+  uint32 max_pieces = 2;
+}
+
+message SplitRangeReply {
+  // The latest version. Scan all pieces at this version, or at the one that the
+  // transaction already reads, so that all workers see the same snapshot.
+  uint64 read_version = 1;
+  // In key order. Together they cover the range exactly, without overlap. They
+  // have similar sizes and are cut where shards meet if possible. They stay
+  // valid when shards split, merge, or move.
+  repeated RangePiece pieces = 2;
+}
+
+message RangePiece {
+  KeyRange range = 1;
+  uint64 approximate_bytes = 2;
+}
+
+message UploadRequest {
+  // The only key that the value can be put into. The servers store the value
+  // where this key is, so that the write does not have to move it.
+  bytes key = 1;
+  uint64 value_bytes = 2;
+  // How long to keep a value that no write uses, at most 24 hours. 0: 1 hour.
+  uint64 keep_ms = 3;
+}
+
+message UploadReply {
+  // At most 64 bytes. Any client can use it, in one write that commits. A write
+  // that fails does not use it up. Deleting the key does not end it.
+  bytes token = 1;
+  // The time left from now. After that the value is gone.
+  uint64 keep_ms = 2;
+  repeated RouteHint routes = 3;
+}
+
+// At most 256 MiB of keys and values, not counting uploaded values, and at most
+// 100,000 conditions and mutations together.
+message WriteRequest {
+  WriteId write_id = 1;
+  // All of them must hold. They are checked against the state before the
+  // request. The bytes of their values come before those of the mutations.
+  repeated Condition conditions = 2;
+  // At least one. They apply in this order, and a later one replaces an earlier
+  // one for the same key. So a delete_range and then puts into the same range
+  // replace its contents. Nobody sees the states in between.
+  repeated Mutation mutations = 3;
+}
+
+// Makes it safe to send a write again when its reply was lost. Send the same
+// WriteId every time you send the same write, and never with another one.
+//
+// Every attempt gets the same answer: the commit, or the reason why it can
+// never apply. The conditions are not checked a second time. A write that has
+// not been decided yet is tried again until commit_by_us. After that the answer
+// is DEADLINE_EXCEEDED.
+//
+// The servers remember the answer for 10 minutes after commit_by_us. Later they
+// answer OUTCOME_UNKNOWN.
+//
+// A client that stops waiting before it has an answer does not know the
+// outcome. The write can still apply until commit_by_us. To find out, send it
+// again.
+message WriteId {
+  // 16 random bytes.
+  bytes id = 1;
+  // The servers never apply the write after this time on their clock. Use the
+  // deadline of the call, at most 30 minutes ahead, or 10 minutes if it has
+  // none.
+  uint64 commit_by_us = 2;
+}
+
+// Can test any key, also one that the request does not change.
+message Condition {
+  // The servers reject a condition with nothing set, so that an old server
+  // cannot skip a test that it does not know.
+  oneof test {
+    // For example, update a row that was read before, or add a unique key.
+    VersionIs version_is = 1;
+    // The key is present, with any value. For example, a foreign key.
+    bytes exists = 2;
+    // For example, release a lock whose value names its owner.
+    ValueIs value_is = 3;
+    // No key in the range is present. For example, delete a bucket only if it
+    // is empty.
+    KeyRange range_empty = 4;
+    // For example, find out that someone inserted a row.
+    RangeUnchanged range_unchanged = 5;
+  }
+}
+
+message VersionIs {
+  bytes key = 1;
+  // 0: the key is absent.
+  uint64 version = 2;
+}
+
+message ValueIs {
+  bytes key = 1;
+  uint64 value_bytes = 2;
+}
+
+// No commit after the version since wrote or deleted a key in the range. The
+// check can also fail because of a delete that found nothing to delete. If the
+// servers no longer have the history, the write fails with VERSION_TOO_OLD.
+message RangeUnchanged {
+  // To test one key, set end to the key followed by a zero byte.
+  KeyRange range = 1;
+  uint64 since = 2;
+}
+
+message Mutation {
+  // The servers reject a mutation with nothing set.
+  oneof change {
+    Put put = 1;
+    bytes delete = 2;
+    // Deletes every key in the range, on all shards. The servers reject a range
+    // with neither begin nor end, because a forgotten range would delete
+    // everything.
+    KeyRange delete_range = 3;
+    Add add = 4;
+  }
+}
+
+message Put {
+  bytes key = 1;
+  // The servers reject a put with neither. An empty value sets value_bytes to
+  // 0.
+  oneof value {
+    uint64 value_bytes = 2;
+    // From UploadReply, for the same key. No bytes follow for this value.
+    bytes upload_token = 3;
+  }
+}
+
+// Adds to a value of 8 bytes, a signed little-endian number. An absent key
+// counts as 0. Many clients can add to one key without repeating their writes.
+message Add {
+  bytes key = 1;
+  sint64 delta = 2;
+}
+
+message WriteReply {
+  oneof outcome {
+    Committed committed = 1;
+    // Nothing was written, and this write never will be. Read again and decide.
+    ConditionFailed condition_failed = 2;
+  }
+  repeated RouteHint routes = 3;
+}
+
+message Committed {
+  // The version of every key that the request wrote. A read at this version
+  // sees the write.
+  uint64 version = 1;
+  // The new number for each Add, in the order of the request.
+  repeated sint64 sums = 2;
+}
+
+message ConditionFailed {
+  // At least one. The servers can stop before they have tested everything.
+  repeated FailedCheck checks = 1;
+}
+
+message FailedCheck {
+  // Counted from 0, in the order of the request.
+  oneof check {
+    uint32 condition = 1;
+    // An Add whose key holds something other than 8 bytes, or whose sum does
+    // not fit into 8 bytes.
+    uint32 mutation = 2;
+  }
+  // The key that made the check fail. For a range, one such key.
+  bytes key = 3;
+  // The current version of that key. 0: the key is absent.
+  uint64 version = 4;
+}
