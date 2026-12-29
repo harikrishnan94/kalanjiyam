@@ -4,11 +4,14 @@
 
 Apply [plain-prose](.agents/skills/plain-prose/SKILL.md) to all prose, including
 user-facing messages, code comments, docs, commit messages, and pull request
-descriptions.
+descriptions. Use [pr-description](.agents/skills/pr-description/SKILL.md) to
+write or update a pull request.
 
-Before generating, editing, or reviewing code, read and apply all three code
-skills. This includes small fixes, tests, scripts, and code written in chat.
+Before generating, editing, or reviewing code, read and apply the code skills.
+This includes small fixes, tests, scripts, and code written in chat.
 
+- Use [write-cpp](.agents/skills/write-cpp/SKILL.md) for all C++. It has the
+  rules for modules, lifetime annotations, GSL, coroutines, threads, and C++26.
 - Use [reduce-complexity](.agents/skills/reduce-complexity/SKILL.md) to choose
   the simplest approach that meets the requirements, then check it again
   before handing off.
@@ -25,18 +28,30 @@ change. A request to review code does not authorize edits.
 
 - Write repository text in ASCII, including code, comments, and docs.
 - Use transliterated Tamil for database components, modules, and subsystems.
-  Write `Pezhai` in prose and `pezhai` in Rust, as in `mod pezhai;`.
+  Write `Pezhai` in prose and `pezhai` in C++, as in `namespace pezhai`.
 - Use English for tests, docs, supporting files, and commit messages unless
-  asked otherwise. For example, name a recovery test file `tests/recovery.rs`.
-- Use English for public Rust APIs when clearer, such as `get` and `put`.
+  asked otherwise. For example, name a recovery test file `tests/recovery.cpp`.
+- Use English for public APIs when clearer, such as `get` and `put`.
 
-## Rust
+## C++
 
-- Use the release profile for local builds (`cargo build --release`).
-  Use debug builds only when necessary.
-- Keep modules focused. Put reusable logic in the library, not in `main.rs`.
-- Use the standard library before adding a dependency.
-- Document what callers can rely on in public modules, types, and functions.
+- Use C++26 modules with Clang 23, libc++, CMake, and GSL. No other compiler is
+  supported. Get the standard library with `import std;`.
+- Mark every pointer, reference, or view that outlives a call with the lifetime
+  annotation that `write-cpp` names. Own the data if no annotation is right.
+- State preconditions with `Expects` and return failures as `std::expected`.
+- Write the forms that clang-tidy asks for from the start: trailing return types,
+  `[[nodiscard]]`, `const`, and named numbers. `write-cpp` shows all of them.
+- Prefer a C++26 feature that Clang 23 supports over an older way to do the same.
+- Before handing off, run the `default`, `address`, and `thread` workflows in the
+  [README](README.md). They build, test, and check the code.
+- Fix the code when a check fails. Do not turn off a warning, check, or test.
+  Changing which checks run needs the user's approval.
+- The default build is optimized, has debug information, and keeps all run-time
+  checks. Use it for local work and for benchmarks.
+- Keep files focused. Put reusable logic in the library, not in `main.cpp`.
+- Use the standard library and GSL before adding a dependency.
+- Document what callers can rely on in module interfaces.
 - Test behavior locally. For example, reopen the store and check what it
   recovered. Add benchmarks once there is behavior to measure.
 - Explain why a new component is needed. Agree on the design before
@@ -48,10 +63,13 @@ change. A request to review code does not authorize edits.
   Leave out history, including how the work was done, unless describing a release.
 - Update the README when the goal, layout, or local commands change.
 
+## Temporary files
+
+Put temporary files in `tmp/` at the root of the repository, not in the system's
+temporary directory. Git ignores `tmp/`.
+
 ## Git
 
 - Use short, lowercase branch names. Separate words with `-` (for example,
   `wal-recovery`). Target `main` by default.
-- Read the diff before drafting a pull request. State what changed, why,
-  and what you verified.
 - Keep every commit-message line at most 72 characters.

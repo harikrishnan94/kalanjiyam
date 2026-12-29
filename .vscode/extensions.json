@@ -2,9 +2,8 @@
   "recommendations": [
     "github.vscode-github-actions",
     "github.vscode-pull-request-github",
-    "fill-labs.dependi",
-    "rust-lang.rust-analyzer",
-    "tamasfe.even-better-toml",
+    "llvm-vs-code-extensions.vscode-clangd",
+    "ms-vscode.cmake-tools",
     "vadimcn.vscode-lldb"
   ]
 }
