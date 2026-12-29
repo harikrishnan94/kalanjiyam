@@ -182,6 +182,10 @@ private:
   points to and that outlives the object, such as `find` above.
 - Add the mark when the compiler asks for one. If the mark would be wrong, change
   the code to own the data.
+- Do not wait for the compiler to ask. Clang 23 reports no missing mark when the
+  view is inside a `std::optional` or `std::expected`, or comes from `subspan`,
+  `substr`, `std::flat_map::find`, `std::ranges::find`, or
+  `std::ranges::lower_bound`. Without the mark, callers are not checked either.
 - Do not keep a reference, iterator, or view into a container while the container
   can change. Look at every `lifetime-safety-invalidation` warning. It does not
   stop the build, because it also reports correct code that changes a container
