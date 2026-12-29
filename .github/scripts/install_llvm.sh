@@ -13,12 +13,9 @@ readonly release
 mkdir -p "$(dirname "${key_file}")"
 curl --fail --silent --show-error --location \
   https://apt.llvm.org/llvm-snapshot.gpg.key --output "${key_file}"
-if ! gpg --show-keys --with-colons "${key_file}" | grep -q "^fpr:.*:${key_fingerprint}:$"; then
-  echo "The key from apt.llvm.org is not the expected one."
-  exit 1
-fi
 
-echo "deb [signed-by=${key_file}] https://apt.llvm.org/${release}/ llvm-toolchain-${release}-23 main" \
+# The fingerprint makes apt trust only this key, even if the file holds others.
+echo "deb [signed-by=${key_file},${key_fingerprint}] https://apt.llvm.org/${release}/ llvm-toolchain-${release}-23 main" \
   > /etc/apt/sources.list.d/llvm.list
 apt-get update
 apt-get install --yes --no-install-recommends \
