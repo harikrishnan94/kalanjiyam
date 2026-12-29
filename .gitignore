@@ -1,14 +1,8 @@
-# Rust build artifacts
-/target/
-**/*.rs.bk
+# CMake build directories
+/build*/
 
-# Cargo lockfile and package artifacts
-/Cargo.lock
-*.crate
-
-# Rustup / rustc local metadata
-.rustup/
-.rustc_info.json
+# clangd index
+.cache/
 
 # Editor settings: keep shared recommendations out unless added intentionally
 .vscode/*

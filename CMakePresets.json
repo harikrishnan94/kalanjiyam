@@ -1,0 +1,66 @@
+{
+  "version": 10,
+  "configurePresets": [
+    {
+      "name": "default",
+      "generator": "Ninja",
+      "binaryDir": "${sourceDir}/build",
+      "toolchainFile": "${sourceDir}/toolchain.cmake",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "RelWithDebInfo",
+        "CMAKE_CXX_FLAGS_RELWITHDEBINFO": "-O2 -g"
+      }
+    },
+    {
+      "name": "address",
+      "inherits": "default",
+      "binaryDir": "${sourceDir}/build-address",
+      "cacheVariables": { "SANITIZER": "address,undefined" }
+    },
+    {
+      "name": "thread",
+      "inherits": "default",
+      "binaryDir": "${sourceDir}/build-thread",
+      "cacheVariables": { "SANITIZER": "thread" }
+    }
+  ],
+  "buildPresets": [
+    { "name": "default", "configurePreset": "default" },
+    { "name": "address", "configurePreset": "address" },
+    { "name": "thread", "configurePreset": "thread" },
+    { "name": "check", "configurePreset": "default", "targets": ["tidy", "check-format"] },
+    { "name": "format", "configurePreset": "default", "targets": ["format"] }
+  ],
+  "testPresets": [
+    { "name": "default", "configurePreset": "default", "output": { "outputOnFailure": true } },
+    { "name": "address", "inherits": "default", "configurePreset": "address" },
+    { "name": "thread", "inherits": "default", "configurePreset": "thread" }
+  ],
+  "workflowPresets": [
+    {
+      "name": "default",
+      "steps": [
+        { "type": "configure", "name": "default" },
+        { "type": "build", "name": "default" },
+        { "type": "test", "name": "default" },
+        { "type": "build", "name": "check" }
+      ]
+    },
+    {
+      "name": "address",
+      "steps": [
+        { "type": "configure", "name": "address" },
+        { "type": "build", "name": "address" },
+        { "type": "test", "name": "address" }
+      ]
+    },
+    {
+      "name": "thread",
+      "steps": [
+        { "type": "configure", "name": "thread" },
+        { "type": "build", "name": "thread" },
+        { "type": "test", "name": "thread" }
+      ]
+    }
+  ]
+}

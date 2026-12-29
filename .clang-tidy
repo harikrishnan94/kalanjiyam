@@ -1,0 +1,59 @@
+# Whole groups, so that a new Clang brings its new checks with it. The write-cpp
+# skill shows the code these checks ask for.
+#
+# The checks that are off:
+# - pro-bounds: the compiler already rejects pointer arithmetic, and libc++ already
+#   checks every index when the program runs.
+# - include-cleaner: it reports every name that comes from a module.
+# - no-recursion: trees are easier to read with it.
+# - avoid-pragma-once: every compiler we support has it.
+Checks: >
+  -*,
+  bugprone-*,
+  clang-analyzer-*,
+  concurrency-*,
+  cppcoreguidelines-*,
+  misc-*,
+  modernize-*,
+  performance-*,
+  portability-*,
+  readability-*,
+  -cppcoreguidelines-pro-bounds-*,
+  -misc-include-cleaner,
+  -misc-no-recursion,
+  -portability-avoid-pragma-once
+WarningsAsErrors: '*'
+# The std module compiles these files as part of our build.
+ExcludeHeaderFilterRegex: '/share/libc\+\+/'
+CheckOptions:
+  # An exception that leaves main should crash, so that it leaves a core dump.
+  bugprone-exception-escape.CheckMain: false
+  # A lambda coroutine is safe when it takes its captures by value: [x](this auto) -> Task.
+  cppcoreguidelines-avoid-capturing-lambda-coroutines.AllowExplicitObjectParameters: true
+  cppcoreguidelines-special-member-functions.AllowSoleDefaultDtor: true
+  # A plain struct may have public members. A class may not mix public and private ones.
+  cppcoreguidelines-non-private-member-variables-in-classes.IgnoreClassesWithAllMemberVariablesBeingPublic: true
+  misc-non-private-member-variables-in-classes.IgnoreClassesWithAllMemberVariablesBeingPublic: true
+  cppcoreguidelines-avoid-magic-numbers.IgnorePowersOf2IntegerValues: true
+  readability-magic-numbers.IgnorePowersOf2IntegerValues: true
+  # Two letters are enough for names such as id, it, and fd.
+  readability-identifier-length.MinimumParameterNameLength: 2
+  readability-identifier-length.MinimumVariableNameLength: 2
+  # C++26 uses _ for a value that nobody reads.
+  readability-identifier-length.IgnoredVariableNames: '^_$'
+  # Coroutines need a type with this name.
+  readability-identifier-naming.StructIgnoredRegexp: promise_type
+  readability-identifier-naming.NamespaceCase: lower_case
+  readability-identifier-naming.TypeAliasCase: aNy_CasE
+  readability-identifier-naming.ClassCase: CamelCase
+  readability-identifier-naming.StructCase: CamelCase
+  readability-identifier-naming.EnumCase: CamelCase
+  readability-identifier-naming.ConceptCase: CamelCase
+  readability-identifier-naming.TemplateParameterCase: CamelCase
+  readability-identifier-naming.FunctionCase: lower_case
+  readability-identifier-naming.VariableCase: lower_case
+  readability-identifier-naming.ParameterCase: lower_case
+  readability-identifier-naming.EnumConstantCase: lower_case
+  readability-identifier-naming.MemberCase: lower_case
+  readability-identifier-naming.PrivateMemberSuffix: _
+  readability-identifier-naming.ProtectedMemberSuffix: _
