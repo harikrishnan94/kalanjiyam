@@ -2,7 +2,9 @@ name: C++
 
 on:
   pull_request:
+    branches: [main]
   push:
+    branches: [main]
 
 permissions:
   contents: read
@@ -10,13 +12,16 @@ permissions:
 jobs:
   test:
     name: ${{ matrix.runner }}, ${{ matrix.preset }}
-    if: github.ref == 'refs/heads/main' || github.base_ref == 'main'
     runs-on: ${{ matrix.runner }}
     strategy:
       fail-fast: false
       matrix:
-        runner: [ubuntu-26.04, ubuntu-26.04-arm, macos-26]
+        runner: [ubuntu-26.04, ubuntu-26.04-arm]
         preset: [default, address, thread]
+        # One job for macOS: GitHub cancels jobs that wait too long for a machine.
+        include:
+          - runner: macos-26
+            preset: default address thread
 
     steps:
       - name: Check out repository
@@ -34,7 +39,10 @@ jobs:
         run: brew install llvm cmake ninja
 
       - name: Build, test, and check
-        run: cmake --workflow ${{ matrix.preset }}
+        run: |
+          for preset in ${{ matrix.preset }}; do
+            cmake --workflow "${preset}"
+          done
 
   commit-message:
     name: Commit message width
