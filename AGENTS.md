@@ -4,7 +4,8 @@
 
 Apply [plain-prose](.agents/skills/plain-prose/SKILL.md) to all prose, including
 user-facing messages, code comments, docs, commit messages, and pull request
-descriptions.
+descriptions. Use [pr-description](.agents/skills/pr-description/SKILL.md) to
+write or update a pull request.
 
 Before generating, editing, or reviewing code, read and apply the code skills.
 This includes small fixes, tests, scripts, and code written in chat.
@@ -62,10 +63,13 @@ change. A request to review code does not authorize edits.
   Leave out history, including how the work was done, unless describing a release.
 - Update the README when the goal, layout, or local commands change.
 
+## Temporary files
+
+Put temporary files in `tmp/` at the root of the repository, not in the system's
+temporary directory. Git ignores `tmp/`.
+
 ## Git
 
 - Use short, lowercase branch names. Separate words with `-` (for example,
   `wal-recovery`). Target `main` by default.
-- Read the diff before drafting a pull request. State what changed, why,
-  and what you verified.
 - Keep every commit-message line at most 72 characters.

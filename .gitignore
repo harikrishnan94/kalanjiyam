@@ -1,6 +1,9 @@
 # CMake build directories
 /build*/
 
+# Temporary files
+tmp/
+
 # clangd index
 .cache/
 
