@@ -26,7 +26,8 @@ change. A request to review code does not authorize edits.
 
 ## Naming
 
-- Write repository text in ASCII, including code, comments, and docs.
+- Write repository text in ASCII, including code, comments, and docs. The one
+  exception is the README, which can show a name's Tamil spelling beside it.
 - Use transliterated Tamil for database components, modules, and subsystems.
   Write `Pezhai` in prose and `pezhai` in C++, as in `namespace pezhai`.
 - Use English for tests, docs, supporting files, and commit messages unless

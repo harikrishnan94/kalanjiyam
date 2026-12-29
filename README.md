@@ -108,6 +108,7 @@ first build.
 
 ## Contributing
 
-Use ASCII throughout the repository. Use transliterated Tamil for database
-components (for example, `Pezhai` in prose and `pezhai` in C++). Use clear
-English for supporting files, tests, docs, and commit messages.
+Use ASCII throughout the repository, except for the Tamil spelling of a name in
+this README. Use transliterated Tamil for database components (for example,
+`Pezhai` in prose and `pezhai` in C++). Use clear English for supporting files,
+tests, docs, and commit messages.
