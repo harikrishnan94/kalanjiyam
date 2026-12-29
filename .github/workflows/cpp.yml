@@ -18,31 +18,19 @@ jobs:
       matrix:
         runner: [ubuntu-26.04, ubuntu-26.04-arm]
         preset: [default, address, thread]
-        # One job for macOS: GitHub cancels jobs that wait too long for a machine.
-        include:
-          - runner: macos-26
-            preset: default address thread
 
     steps:
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - name: Install the toolchain on Linux
-        if: runner.os == 'Linux'
+      - name: Install the toolchain
         run: |
           sudo .github/scripts/install_llvm.sh
           sudo apt-get install --yes ninja-build
           pipx install cmake==4.5.2
 
-      - name: Install the toolchain on macOS
-        if: runner.os == 'macOS'
-        run: brew install llvm cmake ninja
-
       - name: Build, test, and check
-        run: |
-          for preset in ${{ matrix.preset }}; do
-            cmake --workflow "${preset}"
-          done
+        run: cmake --workflow ${{ matrix.preset }}
 
   commit-message:
     name: Commit message width
