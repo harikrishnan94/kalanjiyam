@@ -31,7 +31,7 @@ install_with_apt() {
 }
 
 case "$(uname)" in
-  Darwin) brew install cmake ninja node openjdk@21 ;;
+  Darwin) NONINTERACTIVE=1 HOMEBREW_NO_ASK=1 brew install cmake ninja node openjdk@21 ;;
   Linux) install_with_apt ;;
   *)
     echo "Only macOS and Linux are supported." >&2
