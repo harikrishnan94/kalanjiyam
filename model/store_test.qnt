@@ -1,16 +1,50 @@
-// The checker needs an end to the numbers of transactions. So each scenario below
-// starts at most MAX_TRANSACTIONS.
+// Each scenario is a module with start, step, and safe, and is listed in
+// CMakeLists.txt. A second one runs without the protection, and must fail. This
+// proves that the check works. To see the steps that lead to the failure:
+//
+//   scripts/quint.sh verify model/store_test.qnt --main=on_call_untracked \
+//     --init=start --invariant=safe --backend=tlc
+//
+// The checker needs an end to the numbers of transactions. So each scenario starts at
+// most MAX_TRANSACTIONS.
+
+// Starts the store with any of these shards. So every scenario runs with all of them.
+module any_shards {
+  import pezhai.* from "./pezhai"
+  import kalanjiyam.* from "./kalanjiyam"
+
+  pure val ONE_NODE = Map(1 -> Set({ begin: 1, end: 4 }))
+  pure val ONE_NODE_WITH_THREE_SHARDS = Map(1 -> Set(only(1), only(2), only(3)))
+  pure val TWO_NODES = Map(1 -> Set(only(1)), 2 -> Set({ begin: 2, end: 4 }))
+  pure val TWO_NODES_WITH_MIXED_SHARDS =
+    Map(1 -> Set(only(1), only(3)), 2 -> Set(only(2)))
+  pure val MAX_NODES = 2
+
+  action startWith(first: State): bool = {
+    nondet shards = Set(
+      ONE_NODE,
+      ONE_NODE_WITH_THREE_SHARDS,
+      TWO_NODES,
+      TWO_NODES_WITH_MIXED_SHARDS,
+    ).oneOf()
+    initWith(shards, first)
+  }
+}
 
 // Transactions that always write or remove keys 1 and 2 together.
 module all_or_nothing {
   import pezhai.* from "./pezhai"
   import transaction.* from "./transaction"
   import kalanjiyam.* from "./kalanjiyam"
+  import any_shards.*
+
+  // Whether a transaction waits for the lock before it starts.
+  const WAIT: bool
 
   pure val MAX_TRANSACTIONS = 4
   pure val BOTH = { begin: 1, end: 3 }
 
-  action start = init
+  action start = startWith(Map())
 
   action change = {
     nondet id = transactions.keys().oneOf()
@@ -26,36 +60,50 @@ module all_or_nothing {
     write(id, changes)
   }
 
+  action begin =
+    if (WAIT) beginReadWrite else all { addTransaction(state, false), keepStore }
+
   action step = any {
-    all { nextTransaction <= MAX_TRANSACTIONS, beginReadWrite },
+    all { nextTransaction <= MAX_TRANSACTIONS, begin },
     change,
+    internalStep,
   }
 
-  val safe = or {
-    state.keys().intersect(Set(1, 2)) == Set(),
-    and { Set(1, 2).subseteq(state.keys()), state.get(1) == state.get(2) },
+  pure def together(seen: State): bool = or {
+    seen.keys().intersect(Set(1, 2)) == Set(),
+    and { Set(1, 2).subseteq(seen.keys()), seen.get(1) == seen.get(2) },
   }
+  val safe = and {
+    locked or together(state),
+    transactions.keys().forall(id => together(transactions.get(id).snapshot)),
+  }
+
+  // A write, and then the changes on every node.
+  run writeAll(id: TransactionId, changes: Changes): bool =
+    write(id, changes).then(changeNodes)
+  run changeNodes =
+    MAX_NODES.reps(_ => if (locked) internalStep else unchanged)
 
   // Checks the state, and the status of every transaction that has ended.
   action check(expected: State, statuses: TransactionId -> Status): bool =
     all { assert(state == expected), assert(ended == statuses), unchanged }
 
-  run otherKeysStayTest = init
+  run otherKeysStayTest = startWith(Map())
     .then(beginReadWrite)
-    .then(write(1, puts(Map(1 -> "a", 2 -> "b"))))
+    .then(writeAll(1, puts(Map(1 -> "a", 2 -> "b"))))
     .then(beginReadWrite)
-    .then(write(2, { removes: Set(only(2)), puts: Map(3 -> "c") }))
+    .then(writeAll(2, { removes: Set(only(2)), puts: Map(3 -> "c") }))
     .then(check(Map(1 -> "a", 3 -> "c"), Map(1 -> Committed, 2 -> Committed)))
 
-  run putIntoRemovedRangeTest = initWith(Map(1 -> "a", 2 -> "a", 3 -> "a"))
+  run putIntoRemovedRangeTest = startWith(Map(1 -> "a", 2 -> "a", 3 -> "a"))
     .then(beginReadWrite)
-    .then(write(1, { removes: Set({ begin: 1, end: 3 }), puts: Map(2 -> "b") }))
+    .then(writeAll(1, { removes: Set({ begin: 1, end: 3 }), puts: Map(2 -> "b") }))
     .then(check(Map(2 -> "b", 3 -> "a"), Map(1 -> Committed)))
 
-  run snapshotShowsTheLatestTest = initWith(Map(1 -> "a"))
+  run snapshotShowsTheLatestTest = startWith(Map(1 -> "a"))
     .then(beginRead)
     .then(beginReadWrite)
-    .then(write(2, puts(Map(1 -> "b"))))
+    .then(writeAll(2, puts(Map(1 -> "b"))))
     .then(beginRead)
     .then(all {
       assert(contents(1, only(1)) == Map(1 -> "a")),
@@ -64,69 +112,95 @@ module all_or_nothing {
     })
 
   // The write depends only on what its transaction has read.
-  run writeWithoutReadsCommitsTest = initWith(Map(1 -> "a"))
+  run writeWithoutReadsCommitsTest = startWith(Map(1 -> "a"))
     .then(beginReadWrite)
     .then(beginReadWrite)
-    .then(write(2, puts(Map(1 -> "b"))))
-    .then(write(1, puts(Map(1 -> "c"))))
+    .then(writeAll(2, puts(Map(1 -> "b"))))
+    .then(writeAll(1, puts(Map(1 -> "c"))))
     .then(check(Map(1 -> "c"), Map(1 -> Committed, 2 -> Committed)))
 
   // The snapshot still shows the old value, so the read is out of date at once.
-  run readAfterAnotherWriteTest = initWith(Map(1 -> "a"))
+  run readAfterAnotherWriteTest = startWith(Map(1 -> "a"))
     .then(beginReadWrite)
     .then(beginReadWrite)
-    .then(write(2, puts(Map(1 -> "b"))))
+    .then(writeAll(2, puts(Map(1 -> "b"))))
     .then(read(1, only(1)))
-    .then(write(1, puts(Map(2 -> "x"))))
+    .then(writeAll(1, puts(Map(2 -> "x"))))
     .then(check(Map(1 -> "b"), Map(1 -> Aborted, 2 -> Committed)))
 
   // Transactions 1 and 3 have read a key that transaction 2 changes. Only 3 depends
   // on that key.
-  run onlyWatchedRangesCountTest = initWith(Map(1 -> "a", 2 -> "a"))
+  run onlyWatchedRangesCountTest = startWith(Map(1 -> "a", 2 -> "a"))
     .then(beginReadWrite)
     .then(beginReadWrite)
     .then(beginReadWrite)
     .then(read(1, { begin: 1, end: 3 }))
     .then(read(3, { begin: 1, end: 3 }))
-    .then(write(2, puts(Map(2 -> "b"))))
-    .then(write(3, puts(Map(1 -> "d"))))
+    .then(writeAll(2, puts(Map(2 -> "b"))))
+    .then(writeAll(3, puts(Map(1 -> "d"))))
     .then(writeWatching(1, puts(Map(1 -> "c")), Set(only(1))))
+    .then(changeNodes)
     .then(check(Map(1 -> "c", 2 -> "b"),
       Map(1 -> Committed, 2 -> Committed, 3 -> Aborted)))
 
-  run watchedRangeMustBeReadTest = init
+  run watchedRangeMustBeReadTest = startWith(Map())
     .then(beginReadWrite)
     .then(read(1, only(1)))
     .then(writeWatching(1, puts(Map(1 -> "a")), Set(only(2))))
     .fail()
 
   // What transaction 1 has read is true again.
-  run valueThatComesBackTest = initWith(Map(1 -> "a"))
+  run valueThatComesBackTest = startWith(Map(1 -> "a"))
     .then(beginReadWrite)
     .then(read(1, only(1)))
     .then(beginReadWrite)
-    .then(write(2, puts(Map(1 -> "b"))))
+    .then(writeAll(2, puts(Map(1 -> "b"))))
     .then(beginReadWrite)
-    .then(write(3, puts(Map(1 -> "a"))))
-    .then(write(1, puts(Map(2 -> "x"))))
+    .then(writeAll(3, puts(Map(1 -> "a"))))
+    .then(writeAll(1, puts(Map(2 -> "x"))))
     .then(check(Map(1 -> "a", 2 -> "x"),
       Map(1 -> Committed, 2 -> Committed, 3 -> Committed)))
 
   // The client of transaction 1 gets no answer and sends its write again. This does
   // not undo what transaction 2 did in between.
-  run writeSentAgainTest = init
+  run writeSentAgainTest = startWith(Map())
     .then(beginReadWrite)
-    .then(write(1, puts(Map(1 -> "a"))))
+    .then(writeAll(1, puts(Map(1 -> "a"))))
     .then(beginReadWrite)
-    .then(write(2, puts(Map(1 -> "b"))))
-    .then(write(1, puts(Map(1 -> "a"))))
+    .then(writeAll(2, puts(Map(1 -> "b"))))
+    .then(writeAll(1, puts(Map(1 -> "a"))))
     .then(check(Map(1 -> "b"), Map(1 -> Committed, 2 -> Committed)))
 
-  run endedTransactionCannotWriteTest = init
+  run endedTransactionCannotWriteTest = startWith(Map())
     .then(beginReadWrite)
     .then(endTransaction(1))
-    .then(write(1, puts(Map(1 -> "a"))))
+    .then(writeAll(1, puts(Map(1 -> "a"))))
     .then(check(Map(), Map(1 -> Aborted)))
+
+  run storeIsLockedUntilAllNodesChangeTest = initWith(TWO_NODES, Map())
+    .then(beginReadWrite)
+    .then(beginReadWrite)
+    .then(write(1, puts(Map(1 -> "a", 2 -> "a"))))
+    .then(internalStep)
+    .then(all { assert(statusOf(1) == Committed), assert(locked), unchanged })
+    .then(any { beginRead, beginReadWrite, write(2, puts(Map(1 -> "b"))) })
+    .fail()
+
+  // No shard has key 4.
+  run unsupportedKeyCannotBeReadTest = startWith(Map())
+    .then(beginRead)
+    .then(read(1, { begin: 3, end: 5 }))
+    .fail()
+  run unsupportedKeyCannotBeWrittenTest = startWith(Map())
+    .then(beginReadWrite)
+    .then(any { write(1, puts(Map(4 -> "a"))), write(1, removes(Set(only(4)))) })
+    .fail()
+}
+module all_or_nothing_locked {
+  import all_or_nothing(WAIT = true).*
+}
+module all_or_nothing_unlocked {
+  import all_or_nothing(WAIT = false).*
 }
 
 // Two doctors are on call, and each has a key in ROSTER while that is so. A
@@ -136,6 +210,7 @@ module on_call {
   import pezhai.* from "./pezhai"
   import transaction.* from "./transaction"
   import kalanjiyam.* from "./kalanjiyam"
+  import any_shards.*
 
   // Whether the store keeps track of what the doctors read.
   const TRACKED: bool
@@ -150,7 +225,7 @@ module on_call {
   var free: Set[Key]
 
   action start = all {
-    initWith(DOCTORS.mapBy(_ => "on call")),
+    startWith(DOCTORS.mapBy(_ => "on call")),
     current' = Map(),
     free' = Set(),
   }
@@ -196,10 +271,11 @@ module on_call {
         finish(doctor, puts(Map(doctor -> "on call"))),
       },
       endAny,
+      all { internalStep, current' = current, free' = free },
     }
   }
 
-  val safe = state.within(ROSTER) != Map()
+  val safe = locked or state.within(ROSTER) != Map()
 }
 module on_call_tracked {
   import on_call(TRACKED = true).*
@@ -214,6 +290,7 @@ module moving_item {
   import pezhai.* from "./pezhai"
   import transaction.* from "./transaction"
   import kalanjiyam.* from "./kalanjiyam"
+  import any_shards.*
 
   // Where the reader looks: at its "snapshot", or at the store as it is "now".
   const LOOK_AT: str
@@ -224,7 +301,7 @@ module moving_item {
   // What the reader found in the places where it has looked.
   var found: Key -> State
 
-  action start = all { initWith(Map(1 -> "item")), found' = Map() }
+  action start = all { startWith(Map(1 -> "item")), found' = Map() }
 
   // The reader has one read-only transaction at a time. The others move the item.
   def running(readOnly: bool): Set[TransactionId] =
@@ -262,7 +339,13 @@ module moving_item {
     all { endTransaction(id), found' = Map() }
   }
 
-  action step = any { begin, move, look, end }
+  action step = any {
+    begin,
+    move,
+    look,
+    end,
+    all { internalStep, found' = found },
+  }
 
   val safe = found.keys() == PLACES implies
     PLACES.filter(p => found.get(p) != Map()).size() == 1
@@ -280,6 +363,7 @@ module job_queue {
   import pezhai.* from "./pezhai"
   import transaction.* from "./transaction"
   import kalanjiyam.* from "./kalanjiyam"
+  import any_shards.*
 
   // Whether a worker watches the job that it takes, or nothing at all.
   const WATCH_JOB: bool
@@ -292,7 +376,7 @@ module job_queue {
   // transaction.
   var choice: TransactionId -> Key
 
-  action start = all { initWith(JOBS.mapBy(_ => "free")), choice' = Map() }
+  action start = all { startWith(JOBS.mapBy(_ => "free")), choice' = Map() }
 
   action take = {
     nondet id = transactions.keys().oneOf()
@@ -321,6 +405,7 @@ module job_queue {
     readQueue,
     take,
     endAny,
+    all { internalStep, choice' = choice },
   }
 
   // No job is given to two workers.
@@ -341,6 +426,7 @@ module drop_table {
   import pezhai.* from "./pezhai"
   import transaction.* from "./transaction"
   import kalanjiyam.* from "./kalanjiyam"
+  import any_shards.*
 
   // Whether a client drops the whole range, or only the keys in its snapshot.
   const WHOLE_RANGE: bool
@@ -351,7 +437,7 @@ module drop_table {
   pure val ROW = 2
   pure val TABLE = { begin: 1, end: 3 }
 
-  action start = init
+  action start = startWith(Map())
 
   action create(id: TransactionId): bool = write(id, puts(Map(EXISTS -> "table")))
 
@@ -377,9 +463,13 @@ module drop_table {
   action step = any {
     all { nextTransaction <= MAX_TRANSACTIONS, beginReadWrite },
     use,
+    internalStep,
   }
 
-  val safe = state.keys().contains(ROW) implies state.keys().contains(EXISTS)
+  val safe = or {
+    locked,
+    state.keys().contains(ROW) implies state.keys().contains(EXISTS),
+  }
 }
 module drop_table_range {
   import drop_table(WHOLE_RANGE = true).*

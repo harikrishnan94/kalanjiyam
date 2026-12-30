@@ -23,7 +23,11 @@ endfunction()
 function(add_examples file module)
   # The default evaluator is a download through GitHub's API, which refuses
   # machines that ask too often. CI machines can share that limit.
-  add_quint_test(${module}.examples test ${file} --main=${module} --backend=typescript)
+  # The shards and the order of the nodes are random, so each example runs many times.
+  add_quint_test(
+    ${module}.examples
+    test ${file} --main=${module} --backend=typescript --max-samples=100
+  )
 endfunction()
 
 # Goes through every state that a module can reach. The result is "ok" if safe is
@@ -46,8 +50,9 @@ function(add_state_check file module result)
   set(next_port ${next_port} PARENT_SCOPE)
 endfunction()
 
-add_examples(store_test.qnt all_or_nothing)
-add_state_check(store_test.qnt all_or_nothing ok)
+add_examples(store_test.qnt all_or_nothing_locked)
+add_state_check(store_test.qnt all_or_nothing_locked ok)
+add_state_check(store_test.qnt all_or_nothing_unlocked violation)
 add_state_check(store_test.qnt on_call_tracked ok)
 add_state_check(store_test.qnt on_call_untracked violation)
 add_state_check(store_test.qnt moving_item_snapshot ok)
