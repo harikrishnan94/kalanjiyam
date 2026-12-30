@@ -2,6 +2,7 @@
   "recommendations": [
     "github.vscode-github-actions",
     "github.vscode-pull-request-github",
+    "informal.quint-vscode",
     "llvm-vs-code-extensions.vscode-clangd",
     "ms-vscode.cmake-tools",
     "vadimcn.vscode-lldb"

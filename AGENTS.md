@@ -58,6 +58,15 @@ change. A request to review code does not authorize edits.
 - Explain why a new component is needed. Agree on the design before
   implementing replication, consensus, or other distributed behavior.
 
+## Model
+
+- The Quint model in `model/` is the source of truth for the contract and the spec
+  of Kalanjiyam. Read it before you change behavior that it describes.
+- It must never go out of date with the source. Change the model and the code
+  together, in the same pull request.
+- Run the `model` workflow in the [README](README.md) before handing off a change to
+  either of them.
+
 ## Docs
 
 - Keep the [README](README.md) focused on what users and developers need.

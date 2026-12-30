@@ -1,0 +1,41 @@
+{
+  "version": "2.0.0",
+  "tasks": [
+    {
+      "label": "Model: install the tools",
+      "type": "shell",
+      "command": "${workspaceFolder}/model/install_tools.sh",
+      "problemMatcher": []
+    },
+    {
+      "label": "Model: run all checks",
+      "type": "shell",
+      "command": "cmake --workflow model",
+      "problemMatcher": []
+    },
+    {
+      "label": "Model: check every state of a module in this file",
+      "type": "process",
+      "command": "${workspaceFolder}/model/quint.sh",
+      "args": [
+        "verify", "${file}", "--main=${input:module}",
+        "--init=start", "--invariant=safe", "--backend=tlc"
+      ],
+      "problemMatcher": []
+    },
+    {
+      "label": "Model: try out the store",
+      "type": "process",
+      "command": "${workspaceFolder}/model/quint.sh",
+      "args": ["repl", "--require=${workspaceFolder}/model/store.qnt::store"],
+      "problemMatcher": []
+    }
+  ],
+  "inputs": [
+    {
+      "id": "module",
+      "type": "promptString",
+      "description": "Name of the module, for example on_call_token"
+    }
+  ]
+}

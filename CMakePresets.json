@@ -22,19 +22,32 @@
       "inherits": "default",
       "binaryDir": "${sourceDir}/build-thread",
       "cacheVariables": { "SANITIZER": "thread" }
+    },
+    {
+      "name": "model",
+      "generator": "Ninja",
+      "binaryDir": "${sourceDir}/build-model",
+      "cacheVariables": { "MODEL": "ON" }
     }
   ],
   "buildPresets": [
     { "name": "default", "configurePreset": "default" },
     { "name": "address", "configurePreset": "address" },
     { "name": "thread", "configurePreset": "thread" },
+    { "name": "model", "configurePreset": "model" },
     { "name": "check", "configurePreset": "default", "targets": ["tidy", "check-format"] },
     { "name": "format", "configurePreset": "default", "targets": ["format"] }
   ],
   "testPresets": [
     { "name": "default", "configurePreset": "default", "output": { "outputOnFailure": true } },
     { "name": "address", "inherits": "default", "configurePreset": "address" },
-    { "name": "thread", "inherits": "default", "configurePreset": "thread" }
+    { "name": "thread", "inherits": "default", "configurePreset": "thread" },
+    {
+      "name": "model",
+      "inherits": "default",
+      "configurePreset": "model",
+      "execution": { "jobs": 4, "noTestsAction": "error" }
+    }
   ],
   "workflowPresets": [
     {
@@ -60,6 +73,14 @@
         { "type": "configure", "name": "thread" },
         { "type": "build", "name": "thread" },
         { "type": "test", "name": "thread" }
+      ]
+    },
+    {
+      "name": "model",
+      "steps": [
+        { "type": "configure", "name": "model" },
+        { "type": "build", "name": "model" },
+        { "type": "test", "name": "model" }
       ]
     }
   ]

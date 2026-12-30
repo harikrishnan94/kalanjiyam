@@ -61,9 +61,57 @@ cmake --build --preset format
 Editors that use clangd need the clangd from LLVM 23. It follows imports after the
 first build.
 
+## Model
+
+`model/` describes what the store promises, in [Quint](https://quint.sh). It has no
+shards, copies, or messages yet. You do not need Clang to work on it.
+
+Install CMake, Ninja, Node.js, and Java 21. The script uses Homebrew on macOS, and apt
+on Ubuntu and Debian:
+
+```sh
+model/install_tools.sh
+```
+
+Install Quint and run all checks. The first run also downloads the model checker into
+`~/.quint`:
+
+```sh
+cmake --workflow model
+```
+
+A state check goes through every state that a module can reach. It looks for one where
+`safe` is false. To see the steps that lead there, run it on one module:
+
+```sh
+model/quint.sh verify model/store_test.qnt --main=on_call_nothing \
+  --init=start --invariant=safe --backend=tlc
+```
+
+To try the store out by hand, start a prompt. Enter `init`, then an action
+such as the `commit` below, and then `state` to see the result:
+
+```sh
+model/quint.sh repl --require=model/store.qnt::store
+```
+
+```
+commit({ conditions: Set(), needs: Set(), changes: Map(1 -> Put("a")) })
+```
+
+In VS Code, install the recommended Quint extension, and use the tasks whose names
+start with `Model`.
+
+To add a scenario, write a module with `start`, `step`, and `safe` in a `_test.qnt`
+file. Then add it to `model/CMakeLists.txt`. Also add one that leaves out the
+protection and must fail, so that the check is known to find the problem.
+
 ## Layout
 
 - `api/kalanjiyam_client.proto`: the API.
+- `model/store.qnt`: the store as its users see it. It uses `data.qnt`, `write.qnt`,
+  and `token.qnt`.
+- `model/store_test.qnt`: scenarios that check the model.
 - `CMakePresets.json`: the builds and workflows above.
 - `toolchain.cmake`: where to find LLVM 23 on each system.
 - `.agents/skills`: rules for coding agents. `write-cpp` is the C++ guide.
