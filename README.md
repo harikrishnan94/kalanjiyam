@@ -6,7 +6,7 @@
 Think of S3 with transactions and ordered scans, on disks that it manages itself.
 Build a row store, a column store, or an object store on top.
 
-The [model](model/store.qnt) defines what the store promises. The
+The [model](model/kalanjiyam.qnt) defines what the store promises. The
 [API](api/kalanjiyam_client.proto) is a sketch. Where they differ, the model is right.
 
 ## Version 1
@@ -49,19 +49,20 @@ the clangd from LLVM 23 in your editor.
 `model/` is written in [Quint](https://quint.sh). Try the store by hand:
 
 ```sh
-scripts/quint.sh repl --require=model/store.qnt::store
+scripts/quint.sh repl --require=model/kalanjiyam.qnt::kalanjiyam
 ```
 
 ```
 init
-commit({ conditions: Set(), needs: Set(), changes: Map(1 -> Put("a")) })
+beginReadWrite
+write(1, puts(Map(1 -> "a")))
 state
 ```
 
 See the steps that lead to a violation:
 
 ```sh
-scripts/quint.sh verify model/store_test.qnt --main=on_call_nothing \
+scripts/quint.sh verify model/store_test.qnt --main=on_call_untracked \
   --init=start --invariant=safe --backend=tlc
 ```
 

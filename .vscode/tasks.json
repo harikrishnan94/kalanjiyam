@@ -27,7 +27,7 @@
       "label": "Model: try out the store",
       "type": "process",
       "command": "${workspaceFolder}/scripts/quint.sh",
-      "args": ["repl", "--require=${workspaceFolder}/model/store.qnt::store"],
+      "args": ["repl", "--require=${workspaceFolder}/model/kalanjiyam.qnt::kalanjiyam"],
       "problemMatcher": []
     }
   ],
@@ -35,7 +35,7 @@
     {
       "id": "module",
       "type": "promptString",
-      "description": "Name of the module, for example on_call_token"
+      "description": "Name of the module, for example on_call_tracked"
     }
   ]
 }
