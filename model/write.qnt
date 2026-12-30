@@ -1,20 +1,24 @@
-// A write transaction. It is one request that names, in advance, every key that
+// A write transaction. It is one request that says, in advance, everything that
 // it depends on and every key that it changes.
 module write {
   import data.* from "./data"
+  import token.* from "./token"
 
-  type Expected = Is(Value) | Missing
+  // The range must hold one of these contents. For example, a key has its old
+  // value, a range is empty, or a number is large enough.
+  type Condition = { range: Range, accepts: Set[State] }
 
   type Write = {
     // What must be true when the write commits, also for keys that it does not
-    // change. A client that read a key to decide on the changes puts it here.
-    expects: Key -> Expected,
+    // change.
+    conditions: Set[Condition],
+    // These must still be good when the write commits.
+    needs: Set[TokenId],
     changes: Changes,
   }
 
-  pure def observe(state: State, key: Key): Expected =
-    if (state.keys().contains(key)) Is(state.get(key)) else Missing
-
-  pure def canCommit(state: State, write: Write): bool =
-    write.expects.keys().forall(k => observe(state, k) == write.expects.get(k))
+  def canCommit(state: State, write: Write): bool = and {
+    write.conditions.forall(c => c.accepts.contains(state.within(c.range))),
+    write.needs.subseteq(tokens.keys()),
+  }
 }

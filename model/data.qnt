@@ -5,6 +5,15 @@ module data {
   type Value = str
   type State = Key -> Value
 
+  // From begin up to, but not including, end.
+  type Range = { begin: Key, end: Key }
+  pure def only(key: Key): Range = { begin: key, end: key + 1 }
+  pure def covers(r: Range, key: Key): bool = r.begin <= key and key < r.end
+
+  // The keys in the range and their values.
+  pure def within(state: State, r: Range): State =
+    state.keys().filter(k => r.covers(k)).mapBy(k => state.get(k))
+
   type Change = Put(Value) | Remove
   // At most one change for each key.
   type Changes = Key -> Change
