@@ -71,7 +71,7 @@ Install CMake, Ninja, Node.js, and Java 21. The script uses Homebrew on macOS, a
 on Ubuntu and Debian:
 
 ```sh
-model/install_tools.sh
+scripts/install_model_tools.sh
 ```
 
 Install Quint and run all checks. The first run also downloads the model checker into
@@ -85,7 +85,7 @@ A state check goes through every state that a module can reach. It looks for one
 `safe` is false. To see the steps that lead there, run it on one module:
 
 ```sh
-model/quint.sh verify model/store_test.qnt --main=on_call_nothing \
+scripts/quint.sh verify model/store_test.qnt --main=on_call_nothing \
   --init=start --invariant=safe --backend=tlc
 ```
 
@@ -93,7 +93,7 @@ To try the store out by hand, start a prompt. Enter `init`, then an action
 such as the `commit` below, and then `state` to see the result:
 
 ```sh
-model/quint.sh repl --require=model/store.qnt::store
+scripts/quint.sh repl --require=model/store.qnt::store
 ```
 
 ```
@@ -113,6 +113,7 @@ protection and must fail, so that the check is known to find the problem.
 - `model/store.qnt`: the store as its users see it. It uses `data.qnt`, `write.qnt`,
   and `token.qnt`.
 - `model/store_test.qnt`: scenarios that check the model.
+- `scripts`: install the tools, run Quint, and check commit messages.
 - `CMakePresets.json`: the builds and workflows above.
 - `toolchain.cmake`: where to find LLVM 23 on each system.
 - `.agents/skills`: rules for coding agents. `write-cpp` is the C++ guide.

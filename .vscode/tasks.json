@@ -4,7 +4,7 @@
     {
       "label": "Model: install the tools",
       "type": "shell",
-      "command": "${workspaceFolder}/model/install_tools.sh",
+      "command": "${workspaceFolder}/scripts/install_model_tools.sh",
       "problemMatcher": []
     },
     {
@@ -16,7 +16,7 @@
     {
       "label": "Model: check every state of a module in this file",
       "type": "process",
-      "command": "${workspaceFolder}/model/quint.sh",
+      "command": "${workspaceFolder}/scripts/quint.sh",
       "args": [
         "verify", "${file}", "--main=${input:module}",
         "--init=start", "--invariant=safe", "--backend=tlc"
@@ -26,7 +26,7 @@
     {
       "label": "Model: try out the store",
       "type": "process",
-      "command": "${workspaceFolder}/model/quint.sh",
+      "command": "${workspaceFolder}/scripts/quint.sh",
       "args": ["repl", "--require=${workspaceFolder}/model/store.qnt::store"],
       "problemMatcher": []
     }

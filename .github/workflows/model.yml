@@ -19,7 +19,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Install the tools
-        run: model/install_tools.sh
+        run: scripts/install_model_tools.sh
 
       - name: Check the model
         run: cmake --workflow model

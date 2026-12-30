@@ -14,7 +14,7 @@ add_custom_target(quint ALL DEPENDS ${quint_installed})
 function(add_quint_test name)
   add_test(
     NAME ${name}
-    COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/quint.sh ${ARGN}
+    COMMAND ${CMAKE_SOURCE_DIR}/scripts/quint.sh ${ARGN}
     WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}
   )
 endfunction()

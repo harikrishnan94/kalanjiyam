@@ -25,7 +25,7 @@ jobs:
 
       - name: Install the toolchain
         run: |
-          sudo .github/scripts/install_llvm.sh
+          sudo scripts/install_llvm.sh
           sudo apt-get install --yes ninja-build
           pipx install cmake==4.5.2
 
@@ -48,4 +48,4 @@ jobs:
           PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
           PUSH_BEFORE_SHA: ${{ github.event.before }}
           PUSH_AFTER_SHA: ${{ github.sha }}
-        run: ./.github/scripts/validate_commit_messages.sh
+        run: ./scripts/validate_commit_messages.sh
