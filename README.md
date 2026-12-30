@@ -7,9 +7,8 @@ It is a storage layer like S3, with transactions and ordered scans built in. It
 keeps the data on disks that it manages. A row store, a column store, or an
 object store can be built on top of it.
 
-The API has two parts. [kalanjiyam_client.proto](api/kalanjiyam_client.proto)
-defines the messages. [kalanjiyam_client.qnt](api/kalanjiyam_client.qnt) defines what
-the cluster promises, as a formal model in [Quint](https://quint.sh).
+The API is defined in [kalanjiyam_client.proto](api/kalanjiyam_client.proto). Its
+comments say what each operation promises, how it fails, and what its limits are.
 
 ## Scope of version 1
 
@@ -59,21 +58,12 @@ Format the code:
 cmake --build --preset format
 ```
 
-Check the client contract after you change it. This needs Node.js and Java 21, and
-takes about a minute:
-
-```sh
-tests/client_api.sh
-```
-
 Editors that use clangd need the clangd from LLVM 23. It follows imports after the
 first build.
 
 ## Layout
 
-- `api/kalanjiyam_client.proto`: the messages of the API.
-- `api/kalanjiyam_client.qnt`: what each request does and which answers it can get.
-- `tests/client_api.qnt`: scenarios that check this contract.
+- `api/kalanjiyam_client.proto`: the API.
 - `CMakePresets.json`: the builds and workflows above.
 - `toolchain.cmake`: where to find LLVM 23 on each system.
 - `.agents/skills`: rules for coding agents. `write-cpp` is the C++ guide.
