@@ -2,9 +2,9 @@
   "version": "2.0.0",
   "tasks": [
     {
-      "label": "Model: install the tools",
+      "label": "Install the development tools",
       "type": "shell",
-      "command": "${workspaceFolder}/scripts/install_model_tools.sh",
+      "command": "${workspaceFolder}/scripts/install_dev_tools.sh",
       "problemMatcher": []
     },
     {

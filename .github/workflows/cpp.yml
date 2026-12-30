@@ -23,11 +23,12 @@ jobs:
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - name: Install the toolchain
-        run: |
-          sudo scripts/install_llvm.sh
-          sudo apt-get install --yes ninja-build
-          pipx install cmake==4.5.2
+      # Homebrew is on the machine already, but not on the path.
+      - name: Find Homebrew
+        run: echo /home/linuxbrew/.linuxbrew/bin >> "${GITHUB_PATH}"
+
+      - name: Install the tools
+        run: scripts/install_dev_tools.sh
 
       - name: Build, test, and check
         run: cmake --workflow ${{ matrix.preset }}
