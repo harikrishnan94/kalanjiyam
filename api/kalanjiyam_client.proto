@@ -19,6 +19,10 @@
 //   one. Use versions only to compare them and to send them back to the same
 //   cluster.
 //
+//   A read_version in a reply is also above 0, even if the cluster is empty.
+//   Once a reply has named it, every new commit on any shard gets a higher
+//   version. So the state at a read_version never changes.
+//
 // Read transactions
 //
 //   A read returns the state at one version, across all shards: every commit up
@@ -49,8 +53,10 @@
 //   several steps, read everything at one version, and then send one Write with
 //   range_unchanged since that version:
 //
-//     - for every key that it writes: snapshot isolation, the first to commit
-//       wins
+//     - for every key that it writes, and for the whole range of every
+//       delete_range: snapshot isolation, the first to commit wins. For a
+//       delete_range it is not enough to test the keys that were read. It would
+//       also delete a key that someone inserted into the range since then.
 //     - also for every key and range that it read: serializable
 //
 //   When a write or an upload is answered, the data survives the failures that
@@ -64,7 +70,8 @@
 //
 //   Every request has a deadline. Until then, a client repeats a request that
 //   got no answer or got UNAVAILABLE. This is always safe, for a Write as long
-//   as its WriteId stays the same.
+//   as its WriteId stays the same. A repeated Upload can store the value twice.
+//   The copy whose token the client does not get is gone after keep_ms.
 //
 // A field that is left out has the value 0, false, or empty. Each comment says
 // what that means.
@@ -72,7 +79,8 @@ syntax = "proto3";
 
 package kalanjiyam.v1;
 
-// A failed request is answered with Error.
+// A failed request is answered with Error. What carries the messages must mark
+// each answer as a reply or an Error, because their bytes can be the same.
 service Kalanjiyam {
   // The first call on every connection.
   rpc Hello(HelloRequest) returns (HelloReply);
@@ -185,7 +193,7 @@ message BeginReadReply {
 }
 
 message ReadRequest {
-  // At most 10,000. The same key can appear more than once, for example to read
+  // 1 to 10,000. The same key can appear more than once, for example to read
   // two parts of its value.
   repeated KeyRead reads = 1;
   // 0: the latest version.
@@ -233,11 +241,12 @@ message ScanReply {
   uint64 read_version = 1;
   repeated ScanEntry entries = 2;
   // The part of the range that is still to be read. Not set: the scan is
-  // complete. A reply can have no entries and still set this.
+  // complete. A reply can have no entries and still set this. It is always
+  // smaller than the range of the request, so a scan comes to an end.
   //
-  // To go on, on this machine or another one, scan this range at read_version.
-  // No key is then missed or returned twice, also when shards split, merge, or
-  // move in the meantime.
+  // To go on, on this machine or another one, scan this range at read_version,
+  // with the same value of reverse. No key is then missed or returned twice,
+  // also when shards split, merge, or move in the meantime.
   KeyRange remaining = 3;
   repeated RouteHint routes = 4;
 }
@@ -294,9 +303,10 @@ message WriteRequest {
   // All of them must hold. They are checked against the state before the
   // request. The bytes of their values come before those of the mutations.
   repeated Condition conditions = 2;
-  // At least one. They apply in this order, and a later one replaces an earlier
-  // one for the same key. So a delete_range and then puts into the same range
-  // replace its contents. Nobody sees the states in between.
+  // At least one. They apply in this order, and each one sees the effects of
+  // those before it. So a delete_range and then puts into the same range
+  // replace its contents, and adding 2 and then 3 to a key adds 5. Nobody else
+  // sees the states in between.
   repeated Mutation mutations = 3;
 }
 
@@ -306,7 +316,8 @@ message WriteRequest {
 // Every attempt gets the same answer: the commit, or the reason why it can
 // never apply. The conditions are not checked a second time. A write that has
 // not been decided yet is tried again until commit_by_us. After that the answer
-// is DEADLINE_EXCEEDED.
+// is DEADLINE_EXCEEDED. UNAVAILABLE decides nothing: a later attempt can still
+// get the commit.
 //
 // The servers remember the answer for 10 minutes after commit_by_us. Later they
 // answer OUTCOME_UNKNOWN.
@@ -318,8 +329,9 @@ message WriteId {
   // 16 random bytes.
   bytes id = 1;
   // The servers never apply the write after this time on their clock. Use the
-  // deadline of the call, at most 30 minutes ahead, or 10 minutes if it has
-  // none.
+  // deadline of the first call, at most 30 minutes ahead, or 10 minutes if it
+  // has none. It stays the same in every attempt, also in one that waits
+  // longer.
   uint64 commit_by_us = 2;
 }
 
@@ -354,8 +366,10 @@ message ValueIs {
 }
 
 // No commit after the version since wrote or deleted a key in the range. The
-// check can also fail because of a delete that found nothing to delete. If the
-// servers no longer have the history, the write fails with VERSION_TOO_OLD.
+// check can also fail because of a delete that found nothing to delete.
+//
+// The servers keep the history for as long as the version since can be read. A
+// write that is checked later than that can fail with VERSION_TOO_OLD.
 message RangeUnchanged {
   // To test one key, set end to the key followed by a zero byte.
   KeyRange range = 1;
@@ -406,7 +420,7 @@ message Committed {
   // The version of every key that the request wrote. A read at this version
   // sees the write.
   uint64 version = 1;
-  // The new number for each Add, in the order of the request.
+  // The number right after each Add, in the order of the request.
   repeated sint64 sums = 2;
 }
 
