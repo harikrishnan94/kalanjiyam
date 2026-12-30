@@ -7,8 +7,9 @@ It is a storage layer like S3, with transactions and ordered scans built in. It
 keeps the data on disks that it manages. A row store, a column store, or an
 object store can be built on top of it.
 
-The API is defined in [kalanjiyam_client.proto](api/kalanjiyam_client.proto). Its
-comments say what each operation promises, how it fails, and what its limits are.
+The [model](#model) defines what the store promises.
+[kalanjiyam_client.proto](api/kalanjiyam_client.proto) is a sketch of the API. It is
+not settled, and where it differs from the model, the model is right.
 
 ## Scope of version 1
 
@@ -108,7 +109,7 @@ protection and must fail, so that the check is known to find the problem.
 
 ## Layout
 
-- `api/kalanjiyam_client.proto`: the API.
+- `api/kalanjiyam_client.proto`: a sketch of the API.
 - `model/store.qnt`: the store as its users see it. It uses `data.qnt`, `write.qnt`,
   and `token.qnt`.
 - `model/store_test.qnt`: scenarios that check the model.
