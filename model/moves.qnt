@@ -1,9 +1,9 @@
-// Simple model: how one shard moves. messages_proof.qnt proves that groups that only send
-// messages act like this.
+// Simple model: how one shard moves. messages_promises.qnt proves that groups that only
+// send messages act like this.
 //
 // A move needs two groups, and the groups above that have the ROUTE entries. Here each
-// step happens at one moment, and everyone sees it. finding.qnt has these steps for all
-// shards of the tree. finding_proof.qnt compares the two.
+// step happens at one moment, and everyone sees it. route.qnt has these steps for all
+// shards of the tree. tree_promises.qnt compares the two.
 module moves {
   // The type of the processes of a group. A layer can use a set or a number for them.
   type Move[processes] = {

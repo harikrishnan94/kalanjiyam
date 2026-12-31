@@ -1,5 +1,5 @@
 // Real model: groups send messages to move a shard. They act like moves.qnt.
-// messages_proof.qnt has the proof.
+// messages_promises.qnt has the proof.
 //
 // No group sees another one. It only gets messages, and each one can get lost, come late,
 // or come many times. A move goes like this:
@@ -20,7 +20,7 @@
 // up: the shard with each move, and the processes of a group with each change. Each group
 // also counts its offers and its agreements.
 //
-// Each step here is one step of one group: transactions.qnt and copies.qnt show that a
+// Each step here is one step of one group: transaction.qnt and raft.qnt show that a
 // group can do this. So before the leader tells another group anything, it asks a
 // majority if it still leads, and it tells only what is committed.
 //
@@ -40,8 +40,8 @@
 // - A message for a group finds it at some time, also if the group has changed its
 //   processes. So a process that has left must be able to say who is in the group now.
 // - The content and the entries of a shard stay as they are from Leaves on. So it makes
-//   no difference when the new group copies them. transactions_proof.qnt and
-//   cluster_proof.qnt show this for the content.
+//   no difference when the new group copies them. transaction_promises.qnt and
+//   promises.qnt show this for the content.
 // - The group that has an entry can change too, because the shard above can move. It
 //   takes its entries along. A group that no longer serves the shard above does not
 //   answer Names, and the next one does.

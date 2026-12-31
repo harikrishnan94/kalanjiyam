@@ -43,21 +43,5 @@ module pezhai {
   pure def combine(states: Set[State]): State =
     states.fold(Map(), (sum, state) => sum.apply(puts(state)))
 
-  // A write has the number of its transaction, or 0 if the store itself made it.
-  type Write = { id: int, changes: Changes }
-  pure def after(writes: List[Write]): State =
-    writes.foldl(Map(), (state, w) => state.apply(w.changes))
-  pure def has(writes: List[Write], id: int): bool =
-    writes.indices().exists(i => writes[i].id == id)
-
   type Process = int
-  // One process's copy of all the shards of its group. raft.qnt keeps the copies of a
-  // group the same.
-  type Copy = {
-    // In order, from the first write of the group on. The last ones may still wait.
-    writes: List[Write],
-    // The newest leader that this copy knows. Each new leader has a higher term.
-    leader: Process,
-    term: int,
-  }
 }

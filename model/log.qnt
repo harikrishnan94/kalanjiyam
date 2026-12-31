@@ -1,4 +1,4 @@
-// Simple model: the list of one process group. copies_proof.qnt proves that the real
+// Simple model: the list of one process group. raft_promises.qnt proves that the real
 // copies act like this.
 //
 // Everything that a group agrees on is in one list: the writes of clients, and what the
@@ -9,7 +9,7 @@
 // To read, a leader first asks a majority if it still leads. Then it answers from the
 // committed entries.
 //
-// This leaves out only the processes and their copies. The layer above, transactions.qnt,
+// This leaves out only the processes and their copies. The layer above, transaction.qnt,
 // must live with both things that can happen here: an entry that waits, and a new leader.
 module log {
   // What an entry holds makes no difference here.

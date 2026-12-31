@@ -17,12 +17,10 @@ function(add_broken_rule name file old new proof promise)
   string(REPLACE "${old}" "${new}" text "${text}")
   file(WRITE ${copy}/${file} "${text}")
 
-  if(proof MATCHES "^tree_")
-    set(proofs tree_promises.qnt)
-  elseif(proof MATCHES "^(store|cluster|finding|copies|transactions|messages|joining)_")
-    set(proofs ${CMAKE_MATCH_1}_proof.qnt)
-  else()
+  if(proof MATCHES "^promises_")
     set(proofs promises.qnt)
+  else()
+    string(REGEX REPLACE "_.*" "_promises.qnt" proofs ${proof})
   endif()
   add_promise_check(broken.${name} ${copy}/${proofs} ${proof} ${promise} violation)
   set(next_port ${next_port} PARENT_SCOPE)
@@ -87,352 +85,377 @@ add_broken_rule(
 
 # Finding a key, for groups that are only sets of processes.
 add_broken_rule(
-  finding.group_does_not_wait_for_entries finding.qnt
+  route.group_does_not_wait_for_entries route.qnt
   [[isRouted(s, g) and oldGroups(s) == Set())]]
   [[oldGroups(s) == Set())]]
-  finding_five keyIsFound
+  tree_five keyIsFound
 )
 add_broken_rule(
-  finding.group_changes_while_another_keeps_its_shard finding.qnt
+  route.group_changes_while_another_keeps_its_shard route.qnt
   [[isRouted(s, g) and oldGroups(s) == Set())]]
   [[isRouted(s, g))]]
-  finding_all keyIsFound
+  tree_all keyIsFound
 )
 add_broken_rule(
-  finding.process_joins_two_groups finding.qnt
+  route.process_joins_two_groups route.qnt
   [[groups.keys().forall(other =>
         not(groups.get(other).processes.contains(process))),]]
   [[not(group.processes.contains(process)),]]
-  finding_processes oneOwner
+  tree_processes oneOwner
 )
 add_broken_rule(
-  finding.process_leaves_during_a_move finding.qnt
+  route.process_leaves_during_a_move route.qnt
   [[isQuiet(g) and
       groups.servedBy(g)]]
   [[groups.servedBy(g)]]
-  finding_all keyIsFound
+  tree_all keyIsFound
 )
 add_broken_rule(
-  finding.old_group_forgets_too_early finding.qnt
+  route.old_group_forgets_too_early route.qnt
   [[canForget(shard, old),]]
   ""
-  finding_shards keyIsFound
+  tree_shards keyIsFound
 )
 add_broken_rule(
-  finding.shard_moves_again_too_early finding.qnt
+  route.shard_moves_again_too_early route.qnt
   [[canChange(s) and not(isRoot(s))]]
   [[not(isRoot(s))]]
-  finding_shards waitIsNeeded
+  tree_shards waitIsNeeded
 )
 add_broken_rule(
-  finding.two_groups_merge_their_shards finding.qnt
+  route.two_groups_merge_their_shards route.qnt
   [[groupOf(first) == groupOf(second),]]
   ""
-  finding_shards oneOwner
+  tree_shards oneOwner
 )
 add_broken_rule(
-  finding.merge_skips_a_shard finding.qnt
+  route.merge_skips_a_shard route.qnt
   [[first.range.end == second.range.begin]]
   [[first.range.end <= second.range.begin]]
-  finding_table_shards actsLikeTheTable
+  tree_table_shards actsLikeTheTable
 )
 add_broken_rule(
-  finding.groups_wait_for_each_other finding.qnt
+  route.groups_wait_for_each_other route.qnt
   [[groups.arrivingAt(new).contains(shard),]]
   [[groups.arrivingAt(new).contains(shard), groups.get(new).leaving == Map(),]]
-  finding_ends movesEnd
+  tree_ends movesEnd
 )
 add_broken_rule(
-  finding.entries_stay_wrong finding_proof.qnt
-  [[all { shards.contains(shard), updateEntry(shard, key) },]]
+  route.entries_stay_wrong tree_promises.qnt
+  [[all { shards.contains(shard), updateRoute(shard, key) },]]
   ""
-  finding_ends groupSettles
+  tree_ends groupSettles
 )
 add_broken_rule(
-  finding.level_is_added_twice finding.qnt
+  route.level_is_added_twice route.qnt
   [[filter(s => s.level > shard.level
       and groups.get(g).shards.get(s).get(key).level < shard.level)]]
   [[filter(s => s.level > shard.level)]]
-  finding_levels oneOwner
+  tree_levels oneOwner
 )
 add_broken_rule(
-  finding.another_group_adds_a_level finding.qnt
+  route.another_group_adds_a_level route.qnt
   [[groups.keys().filter(g => covered.forall(k => above(g, k) != Set()))]]
   [[groups.keys()]]
-  finding_levels keyIsFound
+  tree_levels keyIsFound
 )
 add_broken_rule(
-  finding.another_group_removes_a_level finding.qnt
+  route.another_group_removes_a_level route.qnt
   [[groups.servedBy(groupOf(shard)).exists(s => isAbove(s, k))),]]
   [[true),]]
-  finding_levels keyIsFound
+  tree_levels keyIsFound
 )
 add_broken_rule(
-  finding.level_is_removed_for_one_of_its_keys finding.qnt
+  route.level_is_removed_for_one_of_its_keys route.qnt
   [[shard.range.keysIn().forall(k =>
         groups.servedBy]]
   [[shard.range.keysIn().exists(k =>
         groups.servedBy]]
-  finding_deep keyIsFound
+  tree_deep keyIsFound
 )
 add_broken_rule(
-  finding.level_is_added_to_a_shard_on_its_way finding.qnt
+  route.level_is_added_to_a_shard_on_its_way route.qnt
   [[def above(g, key) = groups.servedBy(g)]]
   [[def above(g, key) = shardsOf(g)]]
-  finding_deep keyIsFound
+  tree_deep keyIsFound
 )
 add_broken_rule(
-  finding.level_is_removed_from_a_shard_on_its_way finding.qnt
+  route.level_is_removed_from_a_shard_on_its_way route.qnt
   [[groups.servedBy(groupOf(shard)).exists(s => isAbove(s, k))),]]
   [[group.shards.keys().exists(s => isAbove(s, k))),]]
-  finding_deep keyIsFound
+  tree_deep keyIsFound
 )
 add_broken_rule(
-  finding.request_does_not_say_the_level finding.qnt
+  route.request_does_not_say_the_level route.qnt
   [[.filter(s => s.level <= level)]]
   [[.fold(Set(), (lowest, s) =>
         if (lowest.exists(l => l.level < s.level)) lowest else Set(s))]]
-  finding_processes keyIsFound
+  tree_processes keyIsFound
 )
 add_broken_rule(
-  finding.old_group_says_nothing finding.qnt
+  route.old_group_says_nothing route.qnt
   [[current.get(g).shards.keys().union(current.arrivingAt(g)).withKey(key)]]
   [[current.servedBy(g).union(current.arrivingAt(g)).withKey(key)]]
-  finding_shards keyIsFound
+  tree_shards keyIsFound
 )
 add_broken_rule(
-  finding.new_group_says_nothing finding.qnt
+  route.new_group_says_nothing route.qnt
   [[current.get(g).shards.keys().union(current.arrivingAt(g)).withKey(key)]]
   [[current.get(g).shards.keys().withKey(key)]]
-  finding_shards keyIsFound
+  tree_shards keyIsFound
 )
 add_broken_rule(
-  finding.caller_trusts_every_cache finding.qnt
+  route.caller_trusts_every_cache route.qnt
   [[if (search.fromWrongGroup) Set() else top.cached(every, true))]]
   [[top.cached(every, true))]]
-  finding_shards keyIsFound
+  tree_shards keyIsFound
 )
 add_broken_rule(
-  finding.caller_must_ask_every_process finding.qnt
+  route.caller_must_ask_every_process route.qnt
   [[2 * current.get(g).processes.exclude(asked).size() <=
       current.get(g).processes.size())]]
   [[current.get(g).processes.subseteq(asked))]]
-  finding_five keyIsFound
+  tree_five keyIsFound
 )
 
 # The copies of a group.
 add_broken_rule(
-  copies.half_is_enough copies.qnt
+  raft.half_is_enough raft.qnt
   [[2 * some.size() > copies.keys().size()]]
   [[2 * some.size() >= copies.keys().size()]]
-  copies_four oneLeads
+  raft_four oneLeads
 )
 add_broken_rule(
-  copies.entries_of_older_leaders_count copies.qnt
+  raft.entries_of_older_leaders_count raft.qnt
   [[copies.get(p).term == copies.get(leader).term and
         copies.get(p).writes.length() >= count))]]
   [[copies.get(p).writes.length() >= count))]]
-  copies_four committedStays
+  raft_four committedStays
 )
 add_broken_rule(
-  copies.leader_misses_entries copies.qnt
+  raft.leader_misses_entries raft.qnt
   [[copies.get(p).term == copies.get(process).term and
         copies.get(p).writes.length() <= copies.get(process).writes.length(),]]
   [[copies.get(p).term == copies.get(process).term,]]
-  copies_four committedStays
+  raft_four committedStays
 )
 add_broken_rule(
-  copies.leader_needs_every_vote copies.qnt
+  raft.leader_needs_every_vote raft.qnt
   [[some.contains(process) and copies.isMajority(some))]]
   [[some == copies.keys())]]
-  copies_four othersCanGoOn
+  raft_four processesCanBeLost
 )
 add_broken_rule(
-  copies.leader_asks_nobody copies.qnt
+  raft.leader_asks_nobody raft.qnt
   [[else copies.majoritiesWith(process).map(some =>]]
   [[else Set(Set(process)).map(some =>]]
-  copies_four oneLeads
+  raft_four oneLeads
 )
 add_broken_rule(
-  copies.two_leaders_have_the_same_term copies.qnt
+  raft.two_leaders_have_the_same_term raft.qnt
   [[term: old.term + 1 }]]
   [[term: old.term }]]
-  copies_four oneLeads
+  raft_four oneLeads
 )
 add_broken_rule(
-  copies.any_process_adds_entries copies.qnt
+  raft.any_process_adds_entries raft.qnt
   [[copies.thinksItLeads(leader),
-    copies' = copies.setBy(leader,]]
-  [[copies' = copies.setBy(leader,]]
-  copies_four actsLikeTheLog
+    entry.inMove implies]]
+  [[entry.inMove implies]]
+  raft_four actsLikeTheLog
 )
 add_broken_rule(
-  copies.late_message_removes_entries copies.qnt
+  raft.late_message_removes_entries raft.qnt
   [[old.term == new.term and old.writes.length() < count]]
   [[old.term == new.term]]
-  copies_four committedStays
+  raft_four committedStays
 )
 add_broken_rule(
-  copies.old_leader_changes_a_copy copies.qnt
+  raft.old_leader_changes_a_copy raft.qnt
   [[old.term < new.term or (old.term == new.term and old.writes.length() < count),]]
   ""
-  copies_four oneLeads
+  raft_four oneLeads
 )
 add_broken_rule(
-  copies.process_leaves_before_entries_are_safe copies.qnt
+  raft.process_leaves_before_entries_are_safe raft.qnt
   [[changed.majorityHas(leader, copies.committedBy(leader)),]]
   ""
-  copies_joins committedStays
+  raft_joins committedStays
 )
 add_broken_rule(
-  copies.change_overtakes_entries copies.qnt
+  raft.change_overtakes_entries raft.qnt
   [[changed.majorityHas(leader, change),]]
   ""
-  copies_joins nothingIsOvertaken
+  raft_joins nothingIsOvertaken
 )
 add_broken_rule(
-  copies.new_group_does_not_agree copies.qnt
+  raft.new_group_does_not_agree raft.qnt
   [[changed.majorityHas(leader, change),
     changed.majorityHas(leader, copies.committedBy(leader)),]]
   ""
-  copies_joins leaderIsFound
+  raft_joins leaderIsFound
 )
 add_broken_rule(
-  copies.another_process_changes_the_group copies.qnt
+  raft.another_process_changes_the_group raft.qnt
   [[change != NO_CHANGE and copies.leads(leader),]]
   [[change != NO_CHANGE,]]
-  copies_joins oneLeads
+  raft_joins oneLeads
 )
 add_broken_rule(
-  copies.new_process_counts_too_early copies.qnt
+  raft.processes_change_during_a_move raft.qnt
+  [[not(copies.get(leader).writes.isInMove()),]]
+  ""
+  raft_joins noMoveMeanwhile
+)
+add_broken_rule(
+  raft.move_starts_during_a_change raft.qnt
+  [[change == NO_CHANGE,
+      not(copies.leads(leader)),]]
+  [[true,]]
+  raft_joins noMoveMeanwhile
+)
+add_broken_rule(
+  raft.new_leader_keeps_a_change_that_it_misses raft.qnt
+  [[if (change <= old.writes.length()) Set(change, NO_CHANGE)]]
+  [[if (true) Set(change, NO_CHANGE)]]
+  raft_joins_entries noMoveMeanwhile
+)
+add_broken_rule(
+  raft.new_process_counts_too_early raft.qnt
   [[copies.put(process, copies.get(leader))]]
   [[copies.put(process, { ...copies.get(leader), writes: [] })]]
-  copies_joins joinIsNotHeldUp
+  raft_joins joinIsNotHeldUp
 )
 add_broken_rule(
-  copies.step_loses_committed_entries log.qnt
+  raft.step_loses_committed_entries log.qnt
   [[old.canCommitTo(new.committed) and (new]]
   [[(new]]
-  copies_four isLogStepIsRight
+  raft_four isLogStepIsRight
 )
 
 # Transactions of a group.
 add_broken_rule(
-  transactions.write_does_not_end_the_transaction transactions.qnt
-  [[opened' = opened.set(id, { ...t, isOpen: false }),]]
-  [[opened' = opened,]]
-  transactions_clients actsLikeTheGroup
+  transaction.write_does_not_end_the_transaction transaction.qnt
+  [[transactions' = transactions.set(id, { ...t, isOpen: false }),]]
+  [[transactions' = transactions,]]
+  transaction_clients actsLikeTheGroup
 )
 add_broken_rule(
-  transactions.another_leader_takes_the_write transactions.qnt
+  transaction.another_leader_takes_the_write transaction.qnt
   [[log.give(t.term,]]
   [[log.give(log.term,]]
-  transactions_clients actsLikeTheGroup
+  transaction_clients actsLikeTheGroup
 )
 add_broken_rule(
-  transactions.write_leaves_its_shard transactions.qnt
+  transaction.write_leaves_its_shard transaction.qnt
   [[request != NOTHING and request.isWithin(t.shard),]]
   [[request != NOTHING,]]
-  transactions_splits actsLikeTheGroup
+  transaction_splits actsLikeTheGroup
 )
 add_broken_rule(
-  transactions.snapshot_shows_waiting_writes transactions.qnt
+  transaction.snapshot_shows_waiting_writes transaction.qnt
   [[seen: log.committedOnes()]]
   [[seen: log.entries]]
-  transactions_clients actsLikeTheGroup
+  transaction_clients actsLikeTheGroup
 )
 add_broken_rule(
-  transactions.old_leader_starts_transactions transactions.qnt
+  transaction.old_leader_starts_transactions transaction.qnt
   [[seen: log.committedOnes()]]
   [[seen: log.entries.slice(0, 1)]]
-  transactions_clients actsLikeTheGroup
+  transaction_clients actsLikeTheGroup
 )
 add_broken_rule(
-  transactions.check_ignores_waiting_writes transactions.qnt
+  transaction.check_ignores_waiting_writes transaction.qnt
   [[val content = log.entries.contentAfter()]]
   [[val content = log.committedOnes().contentAfter()]]
-  transactions_clients actsLikeTheGroup
+  transaction_clients actsLikeTheGroup
 )
 add_broken_rule(
-  transactions.write_is_answered_too_early transactions.qnt
+  transaction.write_is_answered_too_early transaction.qnt
   [[bool = log.committedOnes().hasWrite(id)]]
   [[bool = log.entries.hasWrite(id)]]
-  transactions_clients actsLikeTheGroup
+  transaction_clients actsLikeTheGroup
 )
 add_broken_rule(
-  transactions.transactions_survive_a_move transactions.qnt
+  transaction.transactions_survive_a_move transaction.qnt
   [[if (old.contains(t.shard)) { ...t, isOpen: false } else t]]
   [[t]]
-  transactions_moves runsOnlyInItsShard
+  transaction_moves runsOnlyInItsShard
 )
 add_broken_rule(
-  transactions.transaction_starts_after_a_change transactions.qnt
+  transaction.transaction_starts_after_a_change transaction.qnt
   [[.filter(s => isServed(s)).oneOf()]]
   [[.oneOf()]]
-  transactions_moves runsOnlyInItsShard
+  transaction_moves runsOnlyInItsShard
 )
 add_broken_rule(
-  transactions.shard_changes_twice_at_once transactions.qnt
+  transaction.shard_changes_twice_at_once transaction.qnt
   [[old.forall(s => isServed(s)),]]
   ""
-  transactions_shards shardsFit
+  transaction_shards shardsFit
 )
 add_broken_rule(
-  transactions.shard_is_taken_over_twice transactions.qnt
+  transaction.shard_is_taken_over_twice transaction.qnt
   [[log.entries.shardsAfter().union(log.committedOnes().shardsAfter())
-      .forall(s => s.keysIn().intersect(shard.keysIn()) == Set()),]]
-  ""
-  transactions_moves actsLikeTheGroup
+      .forall(s => s.keysIn().intersect(shard.keysIn()) == Set())]]
+  [[true]]
+  transaction_moves actsLikeTheGroup
 )
 add_broken_rule(
-  transactions.shard_comes_back_too_early transactions.qnt
+  transaction.shard_comes_back_too_early transaction.qnt
   [[log.entries.shardsAfter().union(log.committedOnes().shardsAfter())]]
   [[log.entries.shardsAfter()]]
-  transactions_moves actsLikeTheGroup
+  transaction_moves actsLikeTheGroup
 )
 add_broken_rule(
-  transactions.old_content_comes_back transactions.qnt
+  transaction.old_content_comes_back transaction.qnt
   [[change({ removes: Set(shard), puts: content }]]
   [[change({ removes: Set(), puts: content }]]
-  transactions_splits actsLikeTheGroup
+  transaction_splits actsLikeTheGroup
 )
 add_broken_rule(
-  transactions.number_is_used_again transactions.qnt
-  [[not(opened.keys().contains(id)),]]
+  transaction.number_is_used_again transaction.qnt
+  [[not(transactions.keys().contains(id)),]]
   ""
-  transactions_clients actsLikeTheGroup
+  transaction_clients actsLikeTheGroup
 )
 add_broken_rule(
-  transactions.old_leader_goes_on transactions.qnt
-  [[(opened.get(id).isOpen and opened.get(id).term == log.term))]]
-  [[opened.get(id).isOpen)]]
-  transactions_leaders newLeaderAborts
+  transaction.old_leader_goes_on transaction.qnt
+  [[(transactions.get(id).isOpen and transactions.get(id).term == log.term))]]
+  [[transactions.get(id).isOpen)]]
+  transaction_leaders newLeaderAborts
 )
 add_broken_rule(
-  transactions.split_loses_keys transactions.qnt
+  transaction.split_loses_keys transaction.qnt
   [[Set({ begin: shard.begin, end: key }, { begin: key, end: shard.end })]]
   [[Set({ begin: shard.begin, end: key })]]
-  transactions_splits shardsFit
+  transaction_splits shardsFit
 )
 add_broken_rule(
-  transactions.merge_loses_keys transactions.qnt
+  transaction.merge_loses_keys transaction.qnt
   [[Set({ begin: first.begin, end: second.end })]]
   [[Set(first)]]
-  transactions_shards shardsFit
+  transaction_shards shardsFit
 )
 add_broken_rule(
-  transactions.split_changes_content transactions.qnt
+  transaction.split_changes_content transaction.qnt
   [[change(puts(Map()), Set(shard),
       Set({]]
   [[change(puts(Map(shard.begin -> "moved")), Set(shard),
       Set({]]
-  transactions_splits actsLikeTheGroup
+  transaction_splits actsLikeTheGroup
 )
 add_broken_rule(
-  transactions.client_asks_for_nothing transactions.qnt
+  transaction.entry_changes_after_its_shard_has_left transaction.qnt
+  [[log.entries.shardsAfter().exclude(old).union(new).exists(s => s.covers(k))),]]
+  [[true),]]
+  transaction_levels shardsFit
+)
+add_broken_rule(
+  transaction.client_asks_for_nothing transaction.qnt
   [[t.isOpen and request != NOTHING and]]
   [[t.isOpen and]]
-  transactions_splits actsLikeTheGroup
+  transaction_splits actsLikeTheGroup
 )
 
 # Messages between groups.
@@ -568,13 +591,13 @@ add_broken_rule(
   messages.simple_move_ends_too_early moves.qnt
   [[move.has == move.gets and move.keeps != move.has and move.isRight()]]
   [[move.has == move.gets and move.keeps != move.has]]
-  finding_five actsLikeTheMoves
+  tree_five actsLikeTheMoves
 )
 add_broken_rule(
   messages.simple_group_changes_during_a_move moves.qnt
   [[else move.gets != group and move.keeps != group]]
   [[else move.keeps != group]]
-  finding_five actsLikeTheMoves
+  tree_five actsLikeTheMoves
 )
 add_broken_rule(
   joining.process_agrees_twice joining.qnt
@@ -618,339 +641,101 @@ add_broken_rule(
 
 # The whole store, on the simple models.
 add_broken_rule(
-  cluster.transactions_survive_a_change cluster.qnt
+  kalanjiyam.transactions_survive_a_change kalanjiyam.qnt
   [[groups.setBy(by, g => g.abort(g.running.keys().filter(id =>
       old.contains(g.running.get(id).scope)))),]]
   [[groups,]]
-  cluster_clients actsLikeOneStore
+  promises_clients actsLikeOneStore
 )
 add_broken_rule(
-  cluster.transactions_survive_a_merge cluster.qnt
+  kalanjiyam.transactions_survive_a_merge kalanjiyam.qnt
   [[owners.get(first).has, Set(first, second)),]]
   [[owners.get(first).has, Set(first)),]]
-  cluster_splits actsLikeOneStore
+  promises_splits actsLikeOneStore
 )
 add_broken_rule(
-  cluster.transactions_survive_a_split cluster.qnt
+  kalanjiyam.transactions_survive_a_split kalanjiyam.qnt
   [[changes(owners.split(shard, key), owners.get(shard).has, Set(shard)),]]
   [[changes(owners.split(shard, key), owners.get(shard).has, Set()),]]
-  cluster_splits actsLikeOneStore
+  promises_splits actsLikeOneStore
 )
 add_broken_rule(
-  cluster.old_group_writes_during_a_move cluster.qnt
+  kalanjiyam.old_group_writes_during_a_move kalanjiyam.qnt
   [[changes(owners.giveUp(shard, new), owners.get(shard).has, Set(shard)),]]
   [[changes(owners.giveUp(shard, new), owners.get(shard).has, Set()),]]
-  cluster_clients nothingRunsThere
+  promises_clients nothingRunsThere
 )
 add_broken_rule(
-  cluster.new_group_does_not_copy cluster.qnt
+  kalanjiyam.new_group_does_not_copy kalanjiyam.qnt
   [[g.fill(shard, groups.get(owner.has).content.within(shard))),]]
   [[g),]]
-  cluster_clients actsLikeOneStore
+  promises_clients actsLikeOneStore
 )
 add_broken_rule(
-  cluster.old_content_comes_back group.qnt
+  kalanjiyam.old_content_comes_back group.qnt
   [[{ removes: Set(r), puts: content }]]
   [[{ removes: Set(), puts: content }]]
-  cluster_clients actsLikeOneStore
+  promises_clients actsLikeOneStore
 )
 add_broken_rule(
-  cluster.old_group_starts_transactions cluster.qnt
+  kalanjiyam.old_group_starts_transactions kalanjiyam.qnt
   [[nondet shard = owners.served().filter(s => s.covers(key)).oneOf()]]
   [[nondet shard = owners.keys().filter(s => s.covers(key)).oneOf()]]
-  cluster_clients actsLikeOneStore
+  promises_clients actsLikeOneStore
 )
 add_broken_rule(
-  cluster.two_groups_merge_their_shards owners.qnt
+  kalanjiyam.two_groups_merge_their_shards owners.qnt
   [[first.end == second.begin and owners.get(first) == owners.get(second)]]
   [[first.end == second.begin]]
-  cluster_splits actsLikeOneStore
+  promises_splits actsLikeOneStore
 )
 add_broken_rule(
-  cluster.merge_skips_a_shard owners.qnt
+  kalanjiyam.merge_skips_a_shard owners.qnt
   [[first.end == second.begin]]
   [[first.end <= second.begin]]
-  cluster_merges everyKeyHasOneShard
+  promises_merges everyKeyHasOneShard
 )
 add_broken_rule(
-  cluster.step_moves_a_shard_on_its_way owners.qnt
+  kalanjiyam.step_moves_a_shard_on_its_way owners.qnt
   [[old.canGiveUp(s, new.get(s).gets) and]]
   [[true and]]
-  cluster_clients isChangeIsRight
+  promises_clients isChangeIsRight
 )
 add_broken_rule(
-  cluster.step_splits_a_shard_on_its_way owners.qnt
+  kalanjiyam.step_splits_a_shard_on_its_way owners.qnt
   [[old.canSplit(s, k) and new]]
   [[new]]
-  cluster_splits isChangeIsRight
+  promises_splits isChangeIsRight
 )
 add_broken_rule(
-  cluster.committed_is_told_as_aborted cluster.qnt
+  kalanjiyam.committed_is_told_as_aborted kalanjiyam.qnt
   [[committed.contains(id)) Committed]]
   [[committed.contains(id)) Aborted]]
-  cluster_clients statusIsRight
+  promises_clients statusIsRight
 )
 add_broken_rule(
-  cluster.group_answers_for_another_one cluster.qnt
+  kalanjiyam.group_answers_for_another_one kalanjiyam.qnt
   [[statusFrom(startedIn.get(id), id)]]
   [[statusFrom(1, id)]]
-  cluster_clients statusIsRight
+  promises_clients statusIsRight
 )
 add_broken_rule(
-  cluster.request_changes_on_its_way cluster.qnt
+  kalanjiyam.request_changes_on_its_way kalanjiyam.qnt
   [[group.ask(id, request)]]
   [[group.ask(id, { ...request, watched: Set() })]]
-  cluster_clients requestsAreAsSent
+  promises_clients requestsAreAsSent
 )
 add_broken_rule(
-  cluster.only_the_first_shard_arrives cluster_proof.qnt
+  kalanjiyam.only_the_first_shard_arrives promises.qnt
   [[    KEYS.keysIn().forall(key =>
       strongFair]]
   [[    Set(KEYS.begin).forall(key =>
       strongFair]]
-  cluster_answers everyoneGetsAnAnswer
+  promises_answers everyoneGetsAnAnswer
 )
 add_broken_rule(
-  cluster.group_never_commits cluster.qnt
+  kalanjiyam.group_never_commits kalanjiyam.qnt
   [[group.canCommit(id),]]
   [[group.canCommit(id) and false,]]
-  cluster_answers everyoneGetsAnAnswer
-)
-
-# Transactions.
-add_broken_rule(
-  write_does_not_end_the_transaction kalanjiyam.qnt
-  [[else copies),
-        removeTransactions(Set(id)),]]
-  [[else copies),
-        keepTransactions,]]
-  promises_leaders allOrNothing
-)
-add_broken_rule(
-  write_sent_again_is_taken kalanjiyam.qnt
-  [[if (not(isOpen(id))) unchanged else {]]
-  [[if (not(isOpen(id))) all {
-      setCopies(1, copiesOf(1).add(leaderOf(1), { id: id, changes: changes })),
-      keepTransactions,
-    } else {]]
-  promises_leaders allOrNothing
-)
-add_broken_rule(
-  another_leader_takes_the_write kalanjiyam.qnt
-  [[copies.thinksItLeads(p) and copies.get(p).term == t.term).oneOf()]]
-  [[copies.thinksItLeads(p)).oneOf()]]
-  promises_leaders answersStay
-)
-add_broken_rule(
-  snapshot_shows_waiting_writes kalanjiyam.qnt
-  [[copies.committedBy(process).after().within(shard.range)]]
-  [[copies.get(process).writes.after().within(shard.range)]]
-  promises_leaders oneMoment
-)
-add_broken_rule(
-  old_leader_starts_transactions kalanjiyam.qnt
-  [[copies.leads(process),]]
-  [[copies.thinksItLeads(process),]]
-  promises_leaders oneMoment
-)
-add_broken_rule(
-  check_ignores_waiting_writes kalanjiyam.qnt
-  [[contents(id, r) == copies.get(process).writes.after().within(r)]]
-  [[contents(id, r) == copies.committedBy(process).after().within(r)]]
-  promises_leaders stillTrue
-)
-add_broken_rule(
-  write_is_answered_too_early kalanjiyam.qnt
-  [[committed(g).has(id)]]
-  [[copiesOf(g).get(leaderOf(g)).writes.has(id)]]
-  promises_leaders answersStay
-)
-
-# Copies.
-add_broken_rule(
-  half_is_enough raft.qnt
-  [[2 * some.size() > copies.keys().size()]]
-  [[2 * some.size() >= copies.keys().size()]]
-  promises_leaders leaderIsFound
-)
-add_broken_rule(
-  writes_of_older_leaders_count raft.qnt
-  [[copies.get(p).term == copy.term and copies.get(p).writes.length() > i]]
-  [[copies.get(p).writes.length() > i]]
-  promises_leaders answersStay
-)
-add_broken_rule(
-  leader_misses_writes raft.qnt
-  [[copies.get(p).term == copies.get(process).term and
-        copies.get(p).writes.length() <= copies.get(process).writes.length(),]]
-  [[copies.get(p).term == copies.get(process).term,]]
-  promises_leaders leaderHasAll
-)
-add_broken_rule(
-  leader_needs_every_vote raft.qnt
-  [[some.contains(process) and copies.isMajority(some))]]
-  [[some == copies.keys())]]
-  promises_leaders processesCanBeLost
-)
-
-# Processes that join and leave.
-add_broken_rule(
-  process_leaves_before_writes_are_safe raft.qnt
-  [[changed.committedBy(leader) == changed.get(leader).writes,]]
-  ""
-  promises_processes answersStay
-)
-add_broken_rule(
-  group_does_not_wait_for_route kalanjiyam.qnt
-  [[groups.servedBy(group).forall(s => isRouted(s, group) and oldGroups(s) == Set()),]]
-  ""
-  promises_processes leaderIsFound
-)
-add_broken_rule(
-  group_changes_while_another_keeps_its_shard kalanjiyam.qnt
-  [[isRouted(s, group) and oldGroups(s) == Set()),]]
-  [[isRouted(s, group)),]]
-  tree_all keyIsFound
-)
-add_broken_rule(
-  process_joins_two_groups kalanjiyam.qnt
-  [[groups.keys().forall(g => not(copiesOf(g).keys().contains(process))),]]
-  ""
-  tree_processes oneOwner
-)
-
-# Shards that move, split, and merge.
-add_broken_rule(
-  transactions_survive_a_move kalanjiyam.qnt
-  [[removeTransactions(transactions.keys().filter(id => and {
-      changed.contains(transactions.get(id).shard),
-      transactions.get(id).group == group,
-      transactions.get(id).term == copiesOf(group).get(leaderOf(group)).term,
-    })),]]
-  [[keepTransactions,]]
-  promises_moves nothingIsLost
-)
-add_broken_rule(
-  shard_moves_before_writes_are_safe kalanjiyam.qnt
-  [[changed.forall(s => oldGroups(s) == Set() and not(isRoot(s))),
-    canChange(group),]]
-  [[changed.forall(s => oldGroups(s) == Set() and not(isRoot(s))),]]
-  promises_moves nothingIsLost
-)
-add_broken_rule(
-  old_group_starts_transactions kalanjiyam.qnt
-  [[    val group = groupOf(shard)
-    val copies = copiesOf(group)]]
-  [[    nondet group = oldGroups(shard).union(Set(groupOf(shard))).oneOf()
-    val copies = copiesOf(group)]]
-  promises_moves oneMoment
-)
-add_broken_rule(
-  shard_is_taken_over_twice kalanjiyam.qnt
-  [[groups.arrivingAt(new).contains(shard),]]
-  ""
-  promises_moves nothingIsLost
-)
-add_broken_rule(
-  higher_shard_brings_data kalanjiyam.qnt
-  [[val content = contentOf(old, shard)]]
-  [[val content = committed(old).after().within(shard.range)]]
-  promises_moves_levels nothingIsLost
-)
-add_broken_rule(
-  higher_shard_removes_data kalanjiyam.qnt
-  [[if (contentOf(new, shard) == content) copies
-          else copies.giveTo(]]
-  [[copies.giveTo(]]
-  promises_moves_levels nothingIsLost
-)
-add_broken_rule(
-  old_content_comes_back kalanjiyam.qnt
-  [[removes: Set(shard.range), puts: content]]
-  [[removes: Set(), puts: content]]
-  promises_splits nothingIsLost
-)
-add_broken_rule(
-  old_group_forgets_too_early kalanjiyam.qnt
-  [[isRouted(shard, group.leaving.get(shard).group),]]
-  ""
-  tree_shards keyIsFound
-)
-add_broken_rule(
-  shard_moves_again_too_early kalanjiyam.qnt
-  [[oldGroups(s) == Set() and not(isRoot(s))]]
-  [[not(isRoot(s))]]
-  tree_shards waitIsNeeded
-)
-add_broken_rule(
-  two_groups_merge_their_shards kalanjiyam.qnt
-  [[groupOf(first) == groupOf(second),]]
-  ""
-  tree_shards oneOwner
-)
-add_broken_rule(
-  process_leaves_during_a_move kalanjiyam.qnt
-  [[groups.get(group).leaving == Map() and groups.arrivingAt(group) == Set(),]]
-  ""
-  tree_all keyIsFound
-)
-add_broken_rule(
-  groups_wait_for_each_other kalanjiyam.qnt
-  [[groups.arrivingAt(new).contains(shard),]]
-  [[groups.arrivingAt(new).contains(shard), groups.get(new).leaving == Map(),]]
-  tree_all movesEnd
-)
-
-# Levels.
-add_broken_rule(
-  level_is_added_twice kalanjiyam.qnt
-  [[filter(s => s.level > shard.level
-      and groups.get(g).shards.get(s).get(key).level < shard.level)]]
-  [[filter(s => s.level > shard.level)]]
-  tree_levels oneOwner
-)
-add_broken_rule(
-  another_group_adds_a_level kalanjiyam.qnt
-  [[groups.keys().filter(g => covered.forall(k => above(g, k) != Set()))]]
-  [[groups.keys()]]
-  tree_levels keyIsFound
-)
-add_broken_rule(
-  another_group_removes_a_level kalanjiyam.qnt
-  [[groups.servedBy(groupOf(shard)).exists(s => isAbove(s, k))),]]
-  [[true),]]
-  tree_levels keyIsFound
-)
-
-# Finding a key.
-add_broken_rule(
-  request_does_not_say_the_level route.qnt
-  [[.filter(s => s.level <= level)]]
-  [[.fold(Set(), (lowest, s) =>
-        if (lowest.exists(l => l.level < s.level)) lowest else Set(s))]]
-  tree_processes keyIsFound
-)
-add_broken_rule(
-  old_group_says_nothing route.qnt
-  [[groups.get(group).shards.keys().union(groups.arrivingAt(group))]]
-  [[groups.servedBy(group).union(groups.arrivingAt(group))]]
-  tree_shards keyIsFound
-)
-add_broken_rule(
-  new_group_says_nothing route.qnt
-  [[groups.get(group).shards.keys().union(groups.arrivingAt(group))]]
-  [[groups.get(group).shards.keys()]]
-  tree_shards keyIsFound
-)
-add_broken_rule(
-  caller_asks_one_process raft.qnt
-  [[asked.intersect(copies.keys()).exists(p =>]]
-  [[asked.intersect(copies.keys()).forall(p =>]]
-  promises_processes leaderIsFound
-)
-add_broken_rule(
-  caller_trusts_every_cache route.qnt
-  [[if (search.fromWrongGroup) Set() else root.cached(processes, true)]]
-  [[root.cached(processes, true)]]
-  tree_shards keyIsFound
+  promises_answers everyoneGetsAnAnswer
 )

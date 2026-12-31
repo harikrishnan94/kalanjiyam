@@ -1,9 +1,9 @@
-// Simple model: one process group. transactions_proof.qnt proves that a real group acts
+// Simple model: one process group. transaction_promises.qnt proves that a real group acts
 // like this.
 //
 // A group is a store with the keys of its shards. So transactions work here as store.qnt
-// says. But a group can do one more thing, which a client never sees: it gets the content
-// of a shard from another group.
+// says. But a group can also change content by itself: it gets the content of a shard
+// from another group, and it writes ROUTE entries.
 module group {
   import pezhai.* from "./pezhai"
   import store.* from "./store"
@@ -18,4 +18,8 @@ module group {
   // The content for the range is now this. Only while the range is free.
   pure def fill(group: Group, r: Range, content: State): Group = { ...group,
     content: group.content.apply({ removes: Set(r), puts: content }) }
+
+  // For all others, this is like the write of a transaction that always commits.
+  pure def write(group: Group, changes: Changes): Group =
+    { ...group, content: group.content.apply(changes) }
 }

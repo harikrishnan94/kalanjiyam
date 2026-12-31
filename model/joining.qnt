@@ -1,5 +1,5 @@
-// Real model: groups send messages to let a process join. joining_proof.qnt proves that
-// no process is ever in two groups. finding.qnt takes this as true.
+// Real model: groups send messages to let a process join. joining_promises.qnt proves
+// that no process is ever in two groups. route.qnt takes this as true.
 //
 // Messages can get lost, come late, or come many times, as in messages.qnt. It goes like
 // this, and it is the same idea as the start of a move there:
@@ -16,7 +16,7 @@
 // the group, it gets no answer.
 //
 // Each step of a group is one entry in its list. So the group tells others only what a
-// majority has. When it adds or removes the process, copies.qnt says how. finding.qnt
+// majority has. When it adds or removes the process, raft.qnt says how. route.qnt
 // says when: never during a move, and never the last process.
 //
 // Taken as true here: a message for a group finds it at some time, as in messages.qnt.

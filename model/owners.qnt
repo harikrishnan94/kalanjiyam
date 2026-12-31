@@ -1,10 +1,10 @@
-// Simple model: which group has each shard. finding_proof.qnt proves that the real way to
+// Simple model: which group has each shard. tree_promises.qnt proves that the real way to
 // find a key acts like this.
 //
 // The simplest table of which group has each leaf shard. It is always right, and everyone
-// sees it. cluster.qnt uses it, and its proof shows that the data stays right for every
-// order of these steps. So nothing that happens while callers find keys can harm the
-// data.
+// sees it. kalanjiyam.qnt uses it, and its proof shows that the data stays right for
+// every order of these steps. So nothing that happens while callers find keys can harm
+// the data.
 module owners {
   import pezhai.* from "./pezhai"
 

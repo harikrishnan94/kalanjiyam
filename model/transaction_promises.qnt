@@ -1,23 +1,27 @@
-// Proof for transactions.qnt: it acts like group.qnt. The sizes are at the end.
-module transactions_promises {
+// Proof for transaction.qnt: it acts like group.qnt. The sizes are at the end.
+module transaction_promises {
   import pezhai.* from "./pezhai"
   import log.* from "./log"
   import store.* from "./store"
   import clients.* from "./clients"
   import group.* from "./group"
-  import transactions.* from "./transactions"
+  import transaction.* from "./transaction"
 
   const CLIENTS: int
   const KEYS: Range
   // The checker needs an end to these: how many new leaders there are after the first
   // one, and how often the shards change.
-  const LEADERS: int
+  const NEW_LEADERS: int
   const CHANGES: int
+  // Whether the changes include those of ROUTE entries and levels.
+  const LEVELS: bool
 
   pure val FIRST = KEYS.keysIn().mapBy(_ => "first")
   // What a shard holds when it comes from another group. It has no other keys, so old
   // content that comes back would show.
   pure def moved(shard: Range): State = Map(shard.begin -> "moved")
+  // One ROUTE entry that changes in a higher shard.
+  pure def routed(key: Key): State = Map(key -> "routed")
 
   // What the group looked like one step before, and how many entries were committed.
   var last: Group
@@ -29,14 +33,14 @@ module transactions_promises {
   // The simple group that this looks like. A transaction has asked for its changes there
   // once its write is in the list.
   def whole: Group = {
-    val ids = opened.keys()
+    val ids = transactions.keys()
     val running = ids.filter(id => isRunning(id))
     val committed = ids.filter(id => isCommitted(id))
     {
       content: log.committedOnes().contentAfter(),
       running: running.mapBy(id => {
-        scope: opened.get(id).shard,
-        seen: opened.get(id).seen,
+        scope: transactions.get(id).shard,
+        seen: transactions.get(id).seen,
         asked: if (log.entries.hasWrite(id)) sent.get(id) else NOTHING,
       }),
       committed: committed,
@@ -44,13 +48,20 @@ module transactions_promises {
     }
   }
 
-  // Each step is one of the store, or a shard gets the content that came for it.
-  val actsLikeTheGroup = last.isStep(whole) or and {
-    log.committed > lastCommitted and log.entries[lastCommitted].ends == Set(),
-    log.entries[lastCommitted].starts.exists(shard =>
-      last.isFree(shard) and whole == last.fill(shard, moved(shard))),
-  }
-  // A transaction runs only while the group serves its shard. cluster.qnt needs this:
+  // Each step is one of the store, or the group itself changes what it holds.
+  val actsLikeTheGroup = last.isStep(whole) or (log.committed > lastCommitted and {
+    val entry = log.entries[lastCommitted]
+    // A shard gets the content that came for it.
+    def starts(old) = entry.ends == Set() and entry.starts.exists(shard =>
+      old.isFree(shard) and whole == old.fill(shard, moved(shard)))
+    // A ROUTE entry changes. In the same step, a shard can start or end.
+    val routes = KEYS.keysIn().exists(key => {
+      val new = last.write(puts(routed(key)))
+      starts(new) or (entry.starts == Set() and whole == new)
+    })
+    starts(last) or (LEVELS and routes)
+  })
+  // A transaction runs only while the group serves its shard. kalanjiyam.qnt needs this:
   // once the group has given up a shard, nothing changes there.
   val runsOnlyInItsShard = whole.running.keys().forall(id =>
     log.committedOnes().shardsAfter().contains(whole.running.get(id).scope))
@@ -62,9 +73,10 @@ module transactions_promises {
   // A new leader ends all transactions that have not sent their write. Safety does not
   // need this. But a client must not wait for something that can never happen.
   val newLeaderAborts = whole.running.keys().forall(id =>
-    log.entries.hasWrite(id) or opened.get(id).term == log.term)
+    log.entries.hasWrite(id) or transactions.get(id).term == log.term)
   // Each change of the shards finds them as it expects. No two shards share a key, and a
-  // split or a merge keeps all keys.
+  // split or a merge keeps all keys. Nothing changes a key that is in no shard. So once
+  // the group has given up a shard, it no longer changes it.
   val shardsFit = log.entries.indices().forall(i => {
     val e = log.entries[i]
     val before = log.entries.slice(0, i).shardsAfter()
@@ -74,6 +86,8 @@ module transactions_promises {
         e.starts.forall(new => old.keysIn().intersect(new.keysIn()) == Set())),
       e.ends == Set() or e.starts == Set() or
         e.ends.map(s => s.keysIn()).flatten() == e.starts.map(s => s.keysIn()).flatten(),
+      e.changes.removes.map(r => r.keysIn()).flatten().union(e.changes.puts.keys())
+        .subseteq(before.exclude(e.ends).union(e.starts).map(s => s.keysIn()).flatten()),
     }
   })
   val safe = and {
@@ -83,7 +97,7 @@ module transactions_promises {
   // The group has all keys in one shard.
   action start = all {
     log' = startLog([{ id: 0, changes: puts(FIRST), ends: Set(), starts: Set(KEYS) }]),
-    opened' = Map(),
+    transactions' = Map(),
     last' = holding(FIRST),
     lastCommitted' = 1,
     sent' = Map(),
@@ -95,7 +109,7 @@ module transactions_promises {
     any {
       all { clientsAct, changed' = changed },
       all {
-        any { commits, all { log.term <= LEADERS, newLeader } },
+        any { commits, all { log.term <= NEW_LEADERS, startLeader } },
         sent' = sent,
         changed' = changed,
       },
@@ -105,15 +119,15 @@ module transactions_promises {
   action clientsAct = any {
     {
       // It also tries numbers that are not new.
-      nondet id = 1.to(opened.keys().size() + 1).oneOf()
+      nondet id = 1.to(transactions.keys().size() + 1).oneOf()
       all { id <= CLIENTS, begins(id), sent' = sent }
     },
     {
-      nondet id = opened.keys().oneOf()
+      nondet id = transactions.keys().oneOf()
       nondet request = KEYS.requests(VALUES.get(id)).oneOf()
       any {
         all { asks(id, request), sent' = sent.put(id, request) },
-        all { ends(id), sent' = sent },
+        all { endTransaction(id), sent' = sent },
       }
     },
   }
@@ -127,44 +141,59 @@ module transactions_promises {
       takeOver(shard, moved(shard)),
       split(shard, key),
       merge({ begin: begin, end: key }, { begin: key, end: end }),
+      all { LEVELS, levelsChange(shard, key) },
     } }
   }
+  // Any shard can stand for a higher one here, because the rules are the same for all.
+  action levelsChange(shard: Range, key: Key): bool =
+    if (shard.covers(key)) updateRoute(routed(key))
+    else any {
+      addLevel(shard, moved(shard), routed(key)),
+      removeLevel(shard, routed(key)),
+    }
 }
 
 // The proofs. Each one goes through every case for its numbers.
 
 // 4 clients on 1 key, and 2 new leaders.
-module transactions_clients {
-  import transactions_promises(
-    CLIENTS = 4, KEYS = { begin: 1, end: 2 }, LEADERS = 2, CHANGES = 0).*
+module transaction_clients {
+  import transaction_promises(CLIENTS = 4, KEYS = { begin: 1, end: 2 },
+    NEW_LEADERS = 2, CHANGES = 0, LEVELS = false).*
 }
 
 // 4 clients on 1 key, 1 new leader, and the group can give up the shard.
-module transactions_give_up {
-  import transactions_promises(
-    CLIENTS = 4, KEYS = { begin: 1, end: 2 }, LEADERS = 1, CHANGES = 1).*
+module transaction_give_up {
+  import transaction_promises(CLIENTS = 4, KEYS = { begin: 1, end: 2 },
+    NEW_LEADERS = 1, CHANGES = 1, LEVELS = false).*
 }
 
 // 3 clients on 1 key, and 1 new leader. The shard can go away and come back.
-module transactions_moves {
-  import transactions_promises(
-    CLIENTS = 3, KEYS = { begin: 1, end: 2 }, LEADERS = 1, CHANGES = 2).*
+module transaction_moves {
+  import transaction_promises(CLIENTS = 3, KEYS = { begin: 1, end: 2 },
+    NEW_LEADERS = 1, CHANGES = 2, LEVELS = false).*
 }
 
 // 2 clients on 1 key, 3 new leaders, and 3 changes of the shard.
-module transactions_leaders {
-  import transactions_promises(
-    CLIENTS = 2, KEYS = { begin: 1, end: 2 }, LEADERS = 3, CHANGES = 3).*
+module transaction_leaders {
+  import transaction_promises(CLIENTS = 2, KEYS = { begin: 1, end: 2 },
+    NEW_LEADERS = 3, CHANGES = 3, LEVELS = false).*
 }
 
-// 2 clients on 2 keys, in one or two shards, and 1 new leader.
-module transactions_splits {
-  import transactions_promises(
-    CLIENTS = 2, KEYS = { begin: 1, end: 3 }, LEADERS = 1, CHANGES = 2).*
+// 2 clients on 2 keys, in one or two shards, 1 new leader, and 2 changes. These can also
+// be ROUTE entries that change, and levels that come and go.
+module transaction_splits {
+  import transaction_promises(CLIENTS = 2, KEYS = { begin: 1, end: 3 },
+    NEW_LEADERS = 1, CHANGES = 2, LEVELS = true).*
+}
+
+// The same with 1 client on 3 keys, and 3 changes.
+module transaction_levels {
+  import transaction_promises(CLIENTS = 1, KEYS = { begin: 1, end: 4 },
+    NEW_LEADERS = 1, CHANGES = 3, LEVELS = true).*
 }
 
 // 1 client on 3 keys, 1 new leader, and 4 changes of the shards.
-module transactions_shards {
-  import transactions_promises(
-    CLIENTS = 1, KEYS = { begin: 1, end: 4 }, LEADERS = 1, CHANGES = 4).*
+module transaction_shards {
+  import transaction_promises(CLIENTS = 1, KEYS = { begin: 1, end: 4 },
+    NEW_LEADERS = 1, CHANGES = 4, LEVELS = false).*
 }

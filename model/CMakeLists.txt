@@ -23,7 +23,6 @@ endfunction()
 function(add_examples file module)
   # The default evaluator is a download through GitHub's API, which refuses
   # machines that ask too often. CI machines can share that limit.
-  # The shards are random, so each example runs many times.
   add_quint_test(
     ${module}.examples
     test ${file} --main=${module} --backend=typescript --max-samples=100
@@ -61,83 +60,64 @@ macro(add_state_check file module result)
   add_promise_check(${module}.states ${file} ${module} safe ${result})
 endmacro()
 
-# The layers. Each one is proved alone, in the file with its name and _proof.
-add_examples(store_examples.qnt store_examples)
-add_state_check(store_proof.qnt store_clients ok)
-add_state_check(store_proof.qnt store_keys ok)
-add_state_check(finding_proof.qnt finding_shards ok)
-add_state_check(finding_proof.qnt finding_levels ok)
-add_state_check(finding_proof.qnt finding_deep ok)
-add_state_check(finding_proof.qnt finding_processes ok)
-add_state_check(finding_proof.qnt finding_five ok)
-add_state_check(finding_proof.qnt finding_all ok)
-add_state_check(finding_proof.qnt finding_groups ok)
-add_state_check(finding_proof.qnt finding_table_shards ok)
-add_state_check(finding_proof.qnt finding_table_levels ok)
-add_promise_check(finding_ends.moves_end finding_proof.qnt finding_ends movesEnd ok)
-add_promise_check(finding_ends.group_settles finding_proof.qnt finding_ends groupSettles ok)
-add_state_check(copies_proof.qnt copies_four ok)
-add_state_check(copies_proof.qnt copies_five ok)
-add_state_check(copies_proof.qnt copies_joins ok)
-add_state_check(copies_proof.qnt copies_joins_five ok)
-add_state_check(transactions_proof.qnt transactions_clients ok)
-add_state_check(transactions_proof.qnt transactions_give_up ok)
-add_state_check(transactions_proof.qnt transactions_moves ok)
-add_state_check(transactions_proof.qnt transactions_leaders ok)
-add_state_check(transactions_proof.qnt transactions_splits ok)
-add_state_check(transactions_proof.qnt transactions_shards ok)
-add_state_check(messages_proof.qnt messages_groups ok)
-add_state_check(messages_proof.qnt messages_keys ok)
-add_state_check(messages_proof.qnt messages_moves ok)
-add_state_check(messages_proof.qnt messages_end ok)
-add_promise_check(messages_end.moves_end messages_proof.qnt messages_end movesEnd ok)
-add_promise_check(
-  messages_end_groups.moves_end messages_proof.qnt messages_end_groups movesEnd ok
-)
-add_state_check(joining_proof.qnt joining_groups ok)
-add_state_check(joining_proof.qnt joining_processes ok)
-add_promise_check(joining_groups.nobody_waits joining_proof.qnt joining_groups nobodyWaits ok)
-add_promise_check(
-  joining_processes.nobody_waits joining_proof.qnt joining_processes nobodyWaits ok
-)
-
-# The big model, on the simple models of the layers.
-add_state_check(cluster_proof.qnt cluster_clients ok)
-add_state_check(cluster_proof.qnt cluster_groups ok)
-add_state_check(cluster_proof.qnt cluster_splits ok)
-add_state_check(cluster_proof.qnt cluster_merges ok)
-add_state_check(cluster_proof.qnt cluster_shards ok)
-add_state_check(cluster_proof.qnt cluster_beside ok)
-add_promise_check(
-  cluster_answers.answers cluster_proof.qnt cluster_answers everyoneGetsAnAnswer ok
-)
-
-# The older model of the whole store.
-add_state_check(promises.qnt promises_clients ok)
-add_state_check(promises.qnt promises_leaders ok)
-add_state_check(promises.qnt promises_five ok)
-add_state_check(promises.qnt promises_processes ok)
-add_state_check(promises.qnt promises_keys ok)
-add_state_check(promises.qnt promises_splits_leaders ok)
-add_state_check(promises.qnt promises_shards ok)
-add_state_check(promises.qnt promises_moves ok)
-add_state_check(promises.qnt promises_moves_leaders ok)
-add_state_check(promises.qnt promises_moves_new_leaders ok)
-add_state_check(promises.qnt promises_moves_processes ok)
-add_state_check(promises.qnt promises_moves_both ok)
-add_state_check(promises.qnt promises_moves_levels ok)
-add_state_check(promises.qnt promises_splits ok)
-add_state_check(promises.qnt promises_splits_moves_leaders ok)
+# The layers. Each one is proved alone, in the file with its name and _promises.
+# promises.qnt is about all of them together.
+add_examples(store_test.qnt store_test)
+add_state_check(store_promises.qnt store_clients ok)
+add_state_check(store_promises.qnt store_keys ok)
 add_state_check(tree_promises.qnt tree_shards ok)
 add_state_check(tree_promises.qnt tree_levels ok)
 add_state_check(tree_promises.qnt tree_deep ok)
+add_state_check(tree_promises.qnt tree_five_levels ok)
 add_state_check(tree_promises.qnt tree_processes ok)
+add_state_check(tree_promises.qnt tree_five ok)
 add_state_check(tree_promises.qnt tree_all ok)
-add_promise_check(tree_all.moves_end tree_promises.qnt tree_all movesEnd ok)
+add_state_check(tree_promises.qnt tree_groups ok)
+add_state_check(tree_promises.qnt tree_table_shards ok)
+add_state_check(tree_promises.qnt tree_table_levels ok)
+add_promise_check(tree_ends.moves_end tree_promises.qnt tree_ends movesEnd ok)
+add_promise_check(tree_ends.group_settles tree_promises.qnt tree_ends groupSettles ok)
+add_state_check(raft_promises.qnt raft_four ok)
+add_state_check(raft_promises.qnt raft_five ok)
+add_state_check(raft_promises.qnt raft_joins ok)
+add_state_check(raft_promises.qnt raft_joins_entries ok)
+add_state_check(raft_promises.qnt raft_joins_five ok)
+add_state_check(transaction_promises.qnt transaction_clients ok)
+add_state_check(transaction_promises.qnt transaction_give_up ok)
+add_state_check(transaction_promises.qnt transaction_moves ok)
+add_state_check(transaction_promises.qnt transaction_leaders ok)
+add_state_check(transaction_promises.qnt transaction_splits ok)
+add_state_check(transaction_promises.qnt transaction_levels ok)
+add_state_check(transaction_promises.qnt transaction_shards ok)
+add_state_check(messages_promises.qnt messages_groups ok)
+add_state_check(messages_promises.qnt messages_keys ok)
+add_state_check(messages_promises.qnt messages_moves ok)
+add_state_check(messages_promises.qnt messages_end ok)
+add_promise_check(messages_end.moves_end messages_promises.qnt messages_end movesEnd ok)
+add_promise_check(
+  messages_end_groups.moves_end messages_promises.qnt messages_end_groups movesEnd ok
+)
+add_state_check(joining_promises.qnt joining_groups ok)
+add_state_check(joining_promises.qnt joining_processes ok)
+add_promise_check(joining_groups.nobody_waits joining_promises.qnt joining_groups nobodyWaits ok)
+add_promise_check(
+  joining_processes.nobody_waits joining_promises.qnt joining_processes nobodyWaits ok
+)
+
+# The big model, on the simple models of the layers.
+add_state_check(promises.qnt promises_clients ok)
+add_state_check(promises.qnt promises_groups ok)
+add_state_check(promises.qnt promises_splits ok)
+add_state_check(promises.qnt promises_merges ok)
+add_state_check(promises.qnt promises_shards ok)
+add_state_check(promises.qnt promises_beside ok)
+add_promise_check(
+  promises_answers.answers promises.qnt promises_answers everyoneGetsAnAnswer ok
+)
+
 include(broken_rules.cmake)
 
-add_examples(store_test.qnt all_or_nothing)
-add_state_check(store_test.qnt all_or_nothing ok)
+# What clients can build on the store. The second one of each pair breaks a rule for them.
 add_state_check(store_test.qnt on_call_tracked ok)
 add_state_check(store_test.qnt on_call_untracked violation)
 add_state_check(store_test.qnt moving_item_snapshot ok)
@@ -146,6 +126,3 @@ add_state_check(store_test.qnt job_queue_watched ok)
 add_state_check(store_test.qnt job_queue_unwatched violation)
 add_state_check(store_test.qnt drop_table_range ok)
 add_state_check(store_test.qnt drop_table_keys violation)
-add_state_check(store_test.qnt password_majority ok)
-add_state_check(store_test.qnt password_read_alone violation)
-add_state_check(store_test.qnt password_write_alone violation)

@@ -1,4 +1,4 @@
-// Simple model: what a client sees. store_proof.qnt has its proof.
+// Simple model: what a client sees. store_promises.qnt has its proof.
 //
 // What Kalanjiyam is for a client: a store with transactions that can fail. A transaction
 // starts, reads, and asks to commit. Then it commits or aborts. It cannot commit if
@@ -12,8 +12,8 @@
 // commits one transaction after the other, because the real one must look like that too.
 //
 // The model is built in layers. Each layer hides one concern and acts like something
-// simpler. The layers above it use only the simple one. The big model in cluster.qnt acts
-// like this store. Its header says how the layers fit together.
+// simpler. The layers above it use only the simple one. The big model in kalanjiyam.qnt
+// acts like this store. Its header says how the layers fit together.
 //
 // A layer acts like this store if each of its steps is the same as no step, one step, or
 // more steps in a row here. isStep checks for one step or none. This shows that nothing
