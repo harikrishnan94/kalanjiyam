@@ -23,25 +23,31 @@ endfunction()
 function(add_examples file module)
   # The default evaluator is a download through GitHub's API, which refuses
   # machines that ask too often. CI machines can share that limit.
-  # The shards and the order of the nodes are random, so each example runs many times.
+  # The shards are random, so each example runs many times.
   add_quint_test(
     ${module}.examples
     test ${file} --main=${module} --backend=typescript --max-samples=100
   )
 endfunction()
 
-# Goes through every state that a module can reach. The result is "ok" if safe is
-# true in all of them, or "violation" for a module that must break it.
+# Goes through every state that a module can reach. The result is "ok" if the promise is
+# true in all of them, or "violation" if it must not be.
 set(next_port 8900)
-function(add_state_check file module result)
+function(add_promise_check name file module promise result)
+  # Only this promise is about what happens in the end, and not about each state.
+  if(promise STREQUAL "movesEnd")
+    set(kind temporal)
+  else()
+    set(kind invariant)
+  endif()
   add_quint_test(
-    ${module}.states
-    verify ${file} --main=${module} --init=start --invariant=safe --backend=tlc
+    ${name}
+    verify ${file} --main=${module} --init=start --${kind}=${promise} --backend=tlc
     # Each check starts a server, and ctest runs several at once.
     --server-endpoint=localhost:${next_port}
   )
   set_tests_properties(
-    ${module}.states
+    ${name}
     PROPERTIES
       # The exit code does not tell a violation from a mistake in the model.
       PASS_REGULAR_EXPRESSION "\\[${result}\\]"
@@ -50,9 +56,36 @@ function(add_state_check file module result)
   set(next_port ${next_port} PARENT_SCOPE)
 endfunction()
 
-add_examples(store_test.qnt all_or_nothing_locked)
-add_state_check(store_test.qnt all_or_nothing_locked ok)
-add_state_check(store_test.qnt all_or_nothing_unlocked violation)
+# Checks safe, which has all promises of a module.
+macro(add_state_check file module result)
+  add_promise_check(${module}.states ${file} ${module} safe ${result})
+endmacro()
+
+add_state_check(promises.qnt promises_clients ok)
+add_state_check(promises.qnt promises_leaders ok)
+add_state_check(promises.qnt promises_five ok)
+add_state_check(promises.qnt promises_processes ok)
+add_state_check(promises.qnt promises_keys ok)
+add_state_check(promises.qnt promises_splits_leaders ok)
+add_state_check(promises.qnt promises_shards ok)
+add_state_check(promises.qnt promises_moves ok)
+add_state_check(promises.qnt promises_moves_leaders ok)
+add_state_check(promises.qnt promises_moves_new_leaders ok)
+add_state_check(promises.qnt promises_moves_processes ok)
+add_state_check(promises.qnt promises_moves_both ok)
+add_state_check(promises.qnt promises_moves_levels ok)
+add_state_check(promises.qnt promises_splits ok)
+add_state_check(promises.qnt promises_splits_moves_leaders ok)
+add_state_check(tree_promises.qnt tree_shards ok)
+add_state_check(tree_promises.qnt tree_levels ok)
+add_state_check(tree_promises.qnt tree_deep ok)
+add_state_check(tree_promises.qnt tree_processes ok)
+add_state_check(tree_promises.qnt tree_all ok)
+add_promise_check(tree_all.moves_end tree_promises.qnt tree_all movesEnd ok)
+include(broken_rules.cmake)
+
+add_examples(store_test.qnt all_or_nothing)
+add_state_check(store_test.qnt all_or_nothing ok)
 add_state_check(store_test.qnt on_call_tracked ok)
 add_state_check(store_test.qnt on_call_untracked violation)
 add_state_check(store_test.qnt moving_item_snapshot ok)
@@ -61,3 +94,6 @@ add_state_check(store_test.qnt job_queue_watched ok)
 add_state_check(store_test.qnt job_queue_unwatched violation)
 add_state_check(store_test.qnt drop_table_range ok)
 add_state_check(store_test.qnt drop_table_keys violation)
+add_state_check(store_test.qnt password_majority ok)
+add_state_check(store_test.qnt password_read_alone violation)
+add_state_check(store_test.qnt password_write_alone violation)

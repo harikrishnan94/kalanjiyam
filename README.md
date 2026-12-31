@@ -30,7 +30,7 @@ Install [Homebrew](https://brew.sh) on macOS or Linux, then run
 | `cmake --workflow default` | Build, test, and lint |
 | `cmake --workflow address` | Test with the address sanitizer |
 | `cmake --workflow thread` | Test with the thread sanitizer |
-| `cmake --workflow model` | Check the model |
+| `cmake --workflow model` | Run the proofs of the model |
 | `cmake --build --preset format` | Format the code |
 
 The code is C++26 with modules, and builds only with Clang 23 and its libc++. Use the
@@ -38,7 +38,8 @@ clangd from LLVM 23 in your editor.
 
 ## Layout
 
-- [`model`](model/kalanjiyam.qnt): what the store promises, in [Quint](https://quint.sh).
+- [`model`](model/kalanjiyam.qnt): what the store promises, with proofs, and what it
+  takes as true, in [Quint](https://quint.sh).
 - [`api`](api/kalanjiyam_client.proto): a sketch of the API. The model overrides it.
 - `scripts`: tools for development and CI.
 - [`AGENTS.md`](AGENTS.md): the rules for code, names, and docs.

@@ -1,70 +1,73 @@
-// The transactions that clients have started.
+// How the model keeps track of the transactions that have not sent their write. This is
+// only in the model. An implementation can do it in any way, if the model allows all of
+// its answers. For example, it can compare versions in place of whole snapshots, and
+// abort a transaction without need.
+//
+// There is no table for the others. kalanjiyam.qnt finds their status in the writes of
+// the group.
 module transaction {
   import pezhai.* from "./pezhai"
+  import route.* from "./route"
 
   type TransactionId = int
 
-  // Aborted means that the transaction has ended and changed nothing.
+  // Aborted means that the transaction has changed nothing, and never will.
   type Status = Running | Committed | Aborted
 
   type Transaction = {
-    // The state of the store when the transaction started. All its reads see this.
+    // The only shard whose keys it can use. The leader ends the transaction before the
+    // shard moves, splits, or merges. One of an older leader can still read after that,
+    // but never commits.
+    shard: Shard,
+    // The group and the term of the leader that started it. No other leader knows it.
+    group: GroupId,
+    term: int,
+    // What the shard held when the transaction started. All its reads see this.
     snapshot: State,
     readOnly: bool,
     // The ranges that it has read. Only kept for a transaction that can write.
     readSet: Set[Range],
   }
 
-  // The running transactions. One that has ended keeps only its status.
   var transactions: TransactionId -> Transaction
-  var ended: TransactionId -> Status
-  // The store never uses a number again. So a late request cannot reach the
-  // transaction of another client.
   var nextTransaction: TransactionId
 
-  def isRunning(id: TransactionId): bool = transactions.keys().contains(id)
-  def statusOf(id: TransactionId): Status =
-    if (isRunning(id)) Running else ended.get(id)
+  def isOpen(id: TransactionId): bool = transactions.keys().contains(id)
+  def canUse(id: TransactionId, r: Range): bool =
+    isOpen(id) and transactions.get(id).shard.range.includes(r)
 
   def readSetOf(id: TransactionId): Set[Range] =
-    if (isRunning(id)) transactions.get(id).readSet else Set()
+    if (isOpen(id)) transactions.get(id).readSet else Set()
   // One or more reads together cover the whole range.
   def hasRead(id: TransactionId, r: Range): bool =
-    r.begin.to(r.end - 1).forall(k => readSetOf(id).exists(done => done.covers(k)))
+    r.keysIn().forall(k => readSetOf(id).exists(done => done.covers(k)))
 
-  action noTransactions = all {
-    transactions' = Map(),
-    ended' = Map(),
-    nextTransaction' = 1,
-  }
+  action noTransactions = all { transactions' = Map(), nextTransaction' = 1 }
 
   action keepTransactions = all {
     transactions' = transactions,
-    ended' = ended,
     nextTransaction' = nextTransaction,
   }
 
-  action addTransaction(state: State, readOnly: bool): bool = all {
-    transactions' = transactions.put(nextTransaction,
-      { snapshot: state, readOnly: readOnly, readSet: Set() }),
-    ended' = ended,
+  action addTransaction(
+    shard: Shard, group: GroupId, term: int, snapshot: State, readOnly: bool
+  ): bool = all {
+    transactions' = transactions.put(nextTransaction, {
+      shard: shard, group: group, term: term,
+      snapshot: snapshot, readOnly: readOnly, readSet: Set(),
+    }),
     nextTransaction' = nextTransaction + 1,
   }
 
   action trackRead(id: TransactionId, r: Range): bool = all {
-    isRunning(id),
+    isOpen(id),
     transactions' = transactions.setBy(id, t =>
       if (t.readOnly) t else { ...t, readSet: t.readSet.union(Set(r)) }),
-    ended' = ended,
     nextTransaction' = nextTransaction,
   }
 
-  // The first status stays, so a client can safely send its last request again.
-  action finishTransaction(id: TransactionId, status: Status): bool =
-    if (isRunning(id)) all {
-      transactions' =
-        transactions.keys().exclude(Set(id)).mapBy(t => transactions.get(t)),
-      ended' = ended.put(id, status),
-      nextTransaction' = nextTransaction,
-    } else keepTransactions
+  action removeTransactions(ids: Set[TransactionId]): bool = all {
+    transactions' = transactions.keys().exclude(ids).mapBy(id => transactions.get(id)),
+    nextTransaction' = nextTransaction,
+  }
 }

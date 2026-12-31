@@ -1,15 +1,28 @@
-// Pezhai, the storage engine of one node. It holds one or more shards. Each shard is
-// an ordered set of keys, each with a value.
+// Pezhai, the storage engine of one process. It holds a copy of every shard of its
+// process group. Each shard is an ordered set of keys, each with a value.
+//
+// Taken as true, because known designs such as B-trees and LSM trees do it:
+//
+// - It finds all keys in a range, in order.
+// - It makes all changes of a write or none, also when the process stops in the middle.
+// - It still has what it stored when the process comes back.
+// - It can still read an older state while a transaction needs it.
 module pezhai {
   // Only the order of keys matters, and nothing about a value does.
   type Key = int
   type Value = str
   type State = Key -> Value
 
+  pure def without(entries: a -> b, key: a): a -> b =
+    entries.keys().exclude(Set(key)).mapBy(k => entries.get(k))
+
   // From begin up to, but not including, end.
   type Range = { begin: Key, end: Key }
   pure def only(key: Key): Range = { begin: key, end: key + 1 }
   pure def covers(r: Range, key: Key): bool = r.begin <= key and key < r.end
+  pure def includes(r: Range, part: Range): bool =
+    r.begin <= part.begin and part.end <= r.end
+  pure def keysIn(r: Range): Set[Key] = r.begin.to(r.end - 1)
 
   // The keys in the range and their values.
   pure def within(state: State, r: Range): State =
@@ -30,15 +43,21 @@ module pezhai {
   pure def combine(states: Set[State]): State =
     states.fold(Map(), (sum, state) => sum.apply(puts(state)))
 
-  // The range of each shard, and what the shard holds.
-  type Pezhai = Range -> State
-  pure def fill(shards: Set[Range], state: State): Pezhai =
-    shards.mapBy(shard => state.within(shard))
-  pure def supports(pezhai: Pezhai, key: Key): bool =
-    pezhai.keys().exists(shard => shard.covers(key))
-  pure def allShards(pezhai: Pezhai): State =
-    combine(pezhai.keys().map(shard => pezhai.get(shard)))
-  // Changes all shards at once. Leaves out the keys that are in none of them.
-  pure def applyToShards(pezhai: Pezhai, changes: Changes): Pezhai =
-    pezhai.keys().mapBy(shard => pezhai.get(shard).apply(changes).within(shard))
+  // A write has the number of its transaction, or 0 if the store itself made it.
+  type Write = { id: int, changes: Changes }
+  pure def after(writes: List[Write]): State =
+    writes.foldl(Map(), (state, w) => state.apply(w.changes))
+  pure def has(writes: List[Write], id: int): bool =
+    writes.indices().exists(i => writes[i].id == id)
+
+  type Process = int
+  // One process's copy of all the shards of its group. raft.qnt keeps the copies of a
+  // group the same.
+  type Copy = {
+    // In order, from the first write of the group on. The last ones may still wait.
+    writes: List[Write],
+    // The newest leader that this copy knows. Each new leader has a higher term.
+    leader: Process,
+    term: int,
+  }
 }

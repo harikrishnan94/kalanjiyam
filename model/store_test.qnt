@@ -1,47 +1,64 @@
+// Examples of what clients can build on the promises in promises.qnt. They show why the
+// rules are needed, but they are not the proof.
+//
 // Each scenario is a module with start, step, and safe, and is listed in
-// CMakeLists.txt. A second one runs without the protection, and must fail. This
-// proves that the check works. To see the steps that lead to the failure:
+// CMakeLists.txt. Most have a second one that breaks a rule, and must fail. To see the
+// steps that lead to the failure:
 //
 //   scripts/quint.sh verify model/store_test.qnt --main=on_call_untracked \
 //     --init=start --invariant=safe --backend=tlc
 //
-// The checker needs an end to the numbers of transactions. So each scenario starts at
-// most MAX_TRANSACTIONS.
+// The checker needs an end to the numbers of transactions and leaders. So each scenario
+// starts at most MAX_TRANSACTIONS, and a group has at most MAX_TERM leaders.
 
-// Starts the store with any of these shards. So every scenario runs with all of them.
+// Starts the store with one shard or with three. So most scenarios run with both. They
+// use keys 1 to 3, which are always in one shard. Most groups have only one process,
+// because promises.qnt proves that more of them act like one.
 module any_shards {
   import pezhai.* from "./pezhai"
+  import raft.* from "./raft"
+  import route.* from "./route"
   import kalanjiyam.* from "./kalanjiyam"
 
-  pure val ONE_NODE = Map(1 -> Set({ begin: 1, end: 4 }))
-  pure val ONE_NODE_WITH_THREE_SHARDS = Map(1 -> Set(only(1), only(2), only(3)))
-  pure val TWO_NODES = Map(1 -> Set(only(1)), 2 -> Set({ begin: 2, end: 4 }))
-  pure val TWO_NODES_WITH_MIXED_SHARDS =
-    Map(1 -> Set(only(1), only(3)), 2 -> Set(only(2)))
-  pure val MAX_NODES = 2
+  pure val MAX_TERM = 3
+  pure val FIRST_KEYS = leaf({ begin: 1, end: 4 })
+  pure val ONE_SHARD: Layout = Map(1 -> { processes: [1], shards: Set(FIRST_KEYS) })
+  pure val THREE_LEAVES: Layout = Map(
+    1 -> {
+      processes: [1],
+      shards: Set(leaf({ begin: 4, end: 6 }), { level: 1, range: { begin: 1, end: 7 } })
+    },
+    2 -> { processes: [2], shards: Set(FIRST_KEYS, leaf(only(6))) })
+  pure val TWO_GROUPS: Layout = Map(
+    1 -> { processes: [1], shards: Set(FIRST_KEYS, { ...FIRST_KEYS, level: 1 }) },
+    2 -> { processes: [2], shards: Set() })
+  pure val THREE_PROCESSES: Layout =
+    Map(1 -> { processes: [1, 2, 3], shards: Set(FIRST_KEYS) })
 
   action startWith(first: State): bool = {
-    nondet shards = Set(
-      ONE_NODE,
-      ONE_NODE_WITH_THREE_SHARDS,
-      TWO_NODES,
-      TWO_NODES_WITH_MIXED_SHARDS,
-    ).oneOf()
-    initWith(shards, first)
+    nondet layout = Set(ONE_SHARD, THREE_LEAVES).oneOf()
+    initWith(layout, first)
+  }
+
+  // What the store does by itself, up to MAX_TERM.
+  action storeStep = any {
+    copyWrites,
+    all {
+      groups.keys().forall(g => copiesOf(g).newestTerm(copiesOf(g).keys()) < MAX_TERM),
+      startLeader,
+    },
   }
 }
 
 // Transactions that always write or remove keys 1 and 2 together.
 module all_or_nothing {
   import pezhai.* from "./pezhai"
+  import raft.* from "./raft"
   import transaction.* from "./transaction"
   import kalanjiyam.* from "./kalanjiyam"
   import any_shards.*
 
-  // Whether a transaction waits for the lock before it starts.
-  const WAIT: bool
-
-  pure val MAX_TRANSACTIONS = 4
+  pure val MAX_TRANSACTIONS = 3
   pure val BOTH = { begin: 1, end: 3 }
 
   action start = startWith(Map())
@@ -60,51 +77,45 @@ module all_or_nothing {
     write(id, changes)
   }
 
-  action begin =
-    if (WAIT) beginReadWrite else all { addTransaction(state, false), keepStore }
-
   action step = any {
-    all { nextTransaction <= MAX_TRANSACTIONS, begin },
+    all { nextTransaction <= MAX_TRANSACTIONS, beginReadWrite(1) },
     change,
-    internalStep,
+    storeStep,
   }
 
-  pure def together(seen: State): bool = or {
-    seen.keys().intersect(Set(1, 2)) == Set(),
-    and { Set(1, 2).subseteq(seen.keys()), seen.get(1) == seen.get(2) },
+  val together = or {
+    state.keys().intersect(Set(1, 2)) == Set(),
+    and { Set(1, 2).subseteq(state.keys()), state.get(1) == state.get(2) },
   }
-  val safe = and {
-    locked or together(state),
-    transactions.keys().forall(id => together(transactions.get(id).snapshot)),
+  // A group has only the keys of its shards.
+  val keysAreRight = groups.keys().forall(g => committed(g).after().keys().forall(k =>
+    shardsOf(g).exists(s => s.range.covers(k))))
+  val safe = together and keysAreRight
+
+  // Checks the state, and the status of these transactions.
+  action check(expected: State, statuses: TransactionId -> Status): bool = all {
+    assert(state == expected),
+    assert(statuses.keys().forall(id => statusOf(id) == statuses.get(id))),
+    unchanged,
   }
-
-  // A write, and then the changes on every node.
-  run writeAll(id: TransactionId, changes: Changes): bool =
-    write(id, changes).then(changeNodes)
-  run changeNodes =
-    MAX_NODES.reps(_ => if (locked) internalStep else unchanged)
-
-  // Checks the state, and the status of every transaction that has ended.
-  action check(expected: State, statuses: TransactionId -> Status): bool =
-    all { assert(state == expected), assert(ended == statuses), unchanged }
 
   run otherKeysStayTest = startWith(Map())
-    .then(beginReadWrite)
-    .then(writeAll(1, puts(Map(1 -> "a", 2 -> "b"))))
-    .then(beginReadWrite)
-    .then(writeAll(2, { removes: Set(only(2)), puts: Map(3 -> "c") }))
+    .then(beginReadWrite(1))
+    .then(write(1, puts(Map(1 -> "a", 2 -> "b"))))
+    .then(beginReadWrite(1))
+    .then(write(2, { removes: Set(only(2)), puts: Map(3 -> "c") }))
     .then(check(Map(1 -> "a", 3 -> "c"), Map(1 -> Committed, 2 -> Committed)))
 
   run putIntoRemovedRangeTest = startWith(Map(1 -> "a", 2 -> "a", 3 -> "a"))
-    .then(beginReadWrite)
-    .then(writeAll(1, { removes: Set({ begin: 1, end: 3 }), puts: Map(2 -> "b") }))
+    .then(beginReadWrite(1))
+    .then(write(1, { removes: Set({ begin: 1, end: 3 }), puts: Map(2 -> "b") }))
     .then(check(Map(2 -> "b", 3 -> "a"), Map(1 -> Committed)))
 
   run snapshotShowsTheLatestTest = startWith(Map(1 -> "a"))
-    .then(beginRead)
-    .then(beginReadWrite)
-    .then(writeAll(2, puts(Map(1 -> "b"))))
-    .then(beginRead)
+    .then(beginRead(1))
+    .then(beginReadWrite(1))
+    .then(write(2, puts(Map(1 -> "b"))))
+    .then(beginRead(1))
     .then(all {
       assert(contents(1, only(1)) == Map(1 -> "a")),
       assert(contents(3, only(1)) == Map(1 -> "b")),
@@ -113,94 +124,143 @@ module all_or_nothing {
 
   // The write depends only on what its transaction has read.
   run writeWithoutReadsCommitsTest = startWith(Map(1 -> "a"))
-    .then(beginReadWrite)
-    .then(beginReadWrite)
-    .then(writeAll(2, puts(Map(1 -> "b"))))
-    .then(writeAll(1, puts(Map(1 -> "c"))))
+    .then(beginReadWrite(1))
+    .then(beginReadWrite(1))
+    .then(write(2, puts(Map(1 -> "b"))))
+    .then(write(1, puts(Map(1 -> "c"))))
     .then(check(Map(1 -> "c"), Map(1 -> Committed, 2 -> Committed)))
 
   // The snapshot still shows the old value, so the read is out of date at once.
   run readAfterAnotherWriteTest = startWith(Map(1 -> "a"))
-    .then(beginReadWrite)
-    .then(beginReadWrite)
-    .then(writeAll(2, puts(Map(1 -> "b"))))
+    .then(beginReadWrite(1))
+    .then(beginReadWrite(1))
+    .then(write(2, puts(Map(1 -> "b"))))
     .then(read(1, only(1)))
-    .then(writeAll(1, puts(Map(2 -> "x"))))
+    .then(write(1, puts(Map(2 -> "x"))))
     .then(check(Map(1 -> "b"), Map(1 -> Aborted, 2 -> Committed)))
 
   // Transactions 1 and 3 have read a key that transaction 2 changes. Only 3 depends
   // on that key.
   run onlyWatchedRangesCountTest = startWith(Map(1 -> "a", 2 -> "a"))
-    .then(beginReadWrite)
-    .then(beginReadWrite)
-    .then(beginReadWrite)
+    .then(beginReadWrite(1))
+    .then(beginReadWrite(1))
+    .then(beginReadWrite(1))
     .then(read(1, { begin: 1, end: 3 }))
     .then(read(3, { begin: 1, end: 3 }))
-    .then(writeAll(2, puts(Map(2 -> "b"))))
-    .then(writeAll(3, puts(Map(1 -> "d"))))
+    .then(write(2, puts(Map(2 -> "b"))))
+    .then(write(3, puts(Map(1 -> "d"))))
     .then(writeWatching(1, puts(Map(1 -> "c")), Set(only(1))))
-    .then(changeNodes)
     .then(check(Map(1 -> "c", 2 -> "b"),
       Map(1 -> Committed, 2 -> Committed, 3 -> Aborted)))
 
   run watchedRangeMustBeReadTest = startWith(Map())
-    .then(beginReadWrite)
+    .then(beginReadWrite(1))
     .then(read(1, only(1)))
     .then(writeWatching(1, puts(Map(1 -> "a")), Set(only(2))))
     .fail()
 
   // What transaction 1 has read is true again.
   run valueThatComesBackTest = startWith(Map(1 -> "a"))
-    .then(beginReadWrite)
+    .then(beginReadWrite(1))
     .then(read(1, only(1)))
-    .then(beginReadWrite)
-    .then(writeAll(2, puts(Map(1 -> "b"))))
-    .then(beginReadWrite)
-    .then(writeAll(3, puts(Map(1 -> "a"))))
-    .then(writeAll(1, puts(Map(2 -> "x"))))
+    .then(beginReadWrite(1))
+    .then(write(2, puts(Map(1 -> "b"))))
+    .then(beginReadWrite(1))
+    .then(write(3, puts(Map(1 -> "a"))))
+    .then(write(1, puts(Map(2 -> "x"))))
     .then(check(Map(1 -> "a", 2 -> "x"),
       Map(1 -> Committed, 2 -> Committed, 3 -> Committed)))
 
   // The client of transaction 1 gets no answer and sends its write again. This does
   // not undo what transaction 2 did in between.
   run writeSentAgainTest = startWith(Map())
-    .then(beginReadWrite)
-    .then(writeAll(1, puts(Map(1 -> "a"))))
-    .then(beginReadWrite)
-    .then(writeAll(2, puts(Map(1 -> "b"))))
-    .then(writeAll(1, puts(Map(1 -> "a"))))
+    .then(beginReadWrite(1))
+    .then(write(1, puts(Map(1 -> "a"))))
+    .then(beginReadWrite(1))
+    .then(write(2, puts(Map(1 -> "b"))))
+    .then(write(1, puts(Map(1 -> "a"))))
     .then(check(Map(1 -> "b"), Map(1 -> Committed, 2 -> Committed)))
 
+  run readOnlyTransactionCannotWriteTest = startWith(Map())
+    .then(beginRead(1))
+    .then(write(1, puts(Map(1 -> "a"))))
+    .fail()
+
   run endedTransactionCannotWriteTest = startWith(Map())
-    .then(beginReadWrite)
+    .then(beginReadWrite(1))
     .then(endTransaction(1))
-    .then(writeAll(1, puts(Map(1 -> "a"))))
+    .then(write(1, puts(Map(1 -> "a"))))
     .then(check(Map(), Map(1 -> Aborted)))
 
-  run storeIsLockedUntilAllNodesChangeTest = initWith(TWO_NODES, Map())
-    .then(beginReadWrite)
-    .then(beginReadWrite)
-    .then(write(1, puts(Map(1 -> "a", 2 -> "a"))))
-    .then(internalStep)
-    .then(all { assert(statusOf(1) == Committed), assert(locked), unchanged })
-    .then(any { beginRead, beginReadWrite, write(2, puts(Map(1 -> "b"))) })
+  // The write of transaction 1 still waits, but it commits first.
+  run waitingWriteCountsTest = initWith(THREE_PROCESSES, Map(1 -> "a"))
+    .then(beginReadWrite(1))
+    .then(beginReadWrite(1))
+    .then(read(2, only(1)))
+    .then(write(1, puts(Map(1 -> "b"))))
+    .then(write(2, puts(Map(1 -> "c"))))
+    .then(check(Map(1 -> "a"), Map(1 -> Running, 2 -> Aborted)))
+    .then(copyWrites)
+    .then(check(Map(1 -> "b"), Map(1 -> Committed, 2 -> Aborted)))
+
+  // Only process 1 has the write of transaction 1, and only process 1 knows
+  // transaction 2.
+  run newLeaderAbortsTest = initWith(THREE_PROCESSES, Map(1 -> "a"))
+    .then(beginReadWrite(1))
+    .then(beginReadWrite(1))
+    .then(write(1, puts(Map(1 -> "b"))))
+    .then(all { setCopies(1, copiesOf(1).elect(2, Set(2, 3))), keepTransactions })
+    .then(check(Map(1 -> "a"), Map(1 -> Aborted, 2 -> Aborted)))
+    .then(write(2, puts(Map(1 -> "c"))))
+    .then(check(Map(1 -> "a"), Map(1 -> Aborted, 2 -> Aborted)))
+
+  run shardsDoNotAffectEachOtherTest = initWith(THREE_LEAVES, Map(1 -> "a", 4 -> "a"))
+    .then(beginReadWrite(1))
+    .then(beginReadWrite(4))
+    .then(read(1, only(1)))
+    .then(read(2, only(4)))
+    .then(write(1, { removes: Set({ begin: 1, end: 4 }), puts: Map(2 -> "b") }))
+    .then(write(2, puts(Map(5 -> "b"))))
+    .then(check(Map(2 -> "b", 4 -> "a", 5 -> "b"), Map(1 -> Committed, 2 -> Committed)))
+
+  // Transaction 2 is still open when the shard moves.
+  run shardMovesTest = initWith(TWO_GROUPS, Map(1 -> "a"))
+    .then(beginReadWrite(1))
+    .then(write(1, puts(Map(1 -> "b"))))
+    .then(beginReadWrite(1))
+    .then(giveUp(FIRST_KEYS, 2))
+    .then(takeOver(FIRST_KEYS))
+    .then(updateRoute(FIRST_KEYS, 1))
+    .then(updateRoute(FIRST_KEYS, 2))
+    .then(updateRoute(FIRST_KEYS, 3))
+    .then(forget(FIRST_KEYS))
+    .then(beginReadWrite(1))
+    .then(write(3, puts(Map(2 -> "c"))))
+    .then(all {
+      assert(groupOf(FIRST_KEYS) == 2),
+      check(Map(1 -> "b", 2 -> "c"),
+        Map(1 -> Committed, 2 -> Aborted, 3 -> Committed)),
+    })
+
+  run keyOnItsWayMustWaitTest = initWith(TWO_GROUPS, Map())
+    .then(giveUp(FIRST_KEYS, 2))
+    .then(any { beginRead(1), beginReadWrite(1) })
     .fail()
 
-  // No shard has key 4.
-  run unsupportedKeyCannotBeReadTest = startWith(Map())
-    .then(beginRead)
-    .then(read(1, { begin: 3, end: 5 }))
+  // The transaction is in the shard with keys 1 to 3.
+  run otherShardIsRefusedTest = initWith(THREE_LEAVES, Map())
+    .then(beginReadWrite(1))
+    .then(any {
+      read(1, only(4)),
+      read(1, { begin: 3, end: 5 }),
+      write(1, puts(Map(3 -> "a", 4 -> "a"))),
+      write(1, removes(Set({ begin: 3, end: 5 }))),
+    })
     .fail()
-  run unsupportedKeyCannotBeWrittenTest = startWith(Map())
-    .then(beginReadWrite)
-    .then(any { write(1, puts(Map(4 -> "a"))), write(1, removes(Set(only(4)))) })
+
+  run keyWithoutShardIsRefusedTest = initWith(THREE_LEAVES, Map())
+    .then(any { beginRead(7), beginReadWrite(7) })
     .fail()
-}
-module all_or_nothing_locked {
-  import all_or_nothing(WAIT = true).*
-}
-module all_or_nothing_unlocked {
-  import all_or_nothing(WAIT = false).*
 }
 
 // Two doctors are on call, and each has a key in ROSTER while that is so. A
@@ -233,7 +293,7 @@ module on_call {
   action begin(doctor: Key): bool = all {
     not(current.keys().contains(doctor)),
     nextTransaction <= MAX_TRANSACTIONS,
-    beginReadWrite,
+    beginReadWrite(1),
     current' = current.put(doctor, nextTransaction),
     free' = free,
   }
@@ -271,11 +331,11 @@ module on_call {
         finish(doctor, puts(Map(doctor -> "on call"))),
       },
       endAny,
-      all { internalStep, current' = current, free' = free },
+      all { storeStep, current' = current, free' = free },
     }
   }
 
-  val safe = locked or state.within(ROSTER) != Map()
+  val safe = state.within(ROSTER) != Map()
 }
 module on_call_tracked {
   import on_call(TRACKED = true).*
@@ -309,7 +369,7 @@ module moving_item {
 
   action begin = all {
     nextTransaction <= MAX_TRANSACTIONS,
-    any { all { running(true) == Set(), beginRead }, beginReadWrite },
+    any { all { running(true) == Set(), beginRead(1) }, beginReadWrite(1) },
     found' = found,
   }
 
@@ -344,7 +404,7 @@ module moving_item {
     move,
     look,
     end,
-    all { internalStep, found' = found },
+    all { storeStep, found' = found },
   }
 
   val safe = found.keys() == PLACES implies
@@ -401,11 +461,11 @@ module job_queue {
   }
 
   action step = any {
-    all { nextTransaction <= MAX_TRANSACTIONS, beginReadWrite, choice' = choice },
+    all { nextTransaction <= MAX_TRANSACTIONS, beginReadWrite(1), choice' = choice },
     readQueue,
     take,
     endAny,
-    all { internalStep, choice' = choice },
+    all { storeStep, choice' = choice },
   }
 
   // No job is given to two workers.
@@ -461,19 +521,120 @@ module drop_table {
   }
 
   action step = any {
-    all { nextTransaction <= MAX_TRANSACTIONS, beginReadWrite },
+    all { nextTransaction <= MAX_TRANSACTIONS, beginReadWrite(1) },
     use,
-    internalStep,
+    storeStep,
   }
 
-  val safe = or {
-    locked,
-    state.keys().contains(ROW) implies state.keys().contains(EXISTS),
-  }
+  val safe = state.keys().contains(ROW) implies state.keys().contains(EXISTS)
 }
 module drop_table_range {
   import drop_table(WHOLE_RANGE = true).*
 }
 module drop_table_keys {
   import drop_table(WHOLE_RANGE = false).*
+}
+
+// A user changes a password, and logs in. After a change is answered, the old password
+// must not work, whatever happens to the processes.
+module password {
+  import pezhai.* from "./pezhai"
+  import raft.* from "./raft"
+  import transaction.* from "./transaction"
+  import kalanjiyam.* from "./kalanjiyam"
+  import any_shards.*
+
+  // Whether a leader asks a majority before it reads.
+  const ASK_TO_READ: bool
+  // Whether it answers a write only once a majority has it.
+  const WAIT_TO_ANSWER: bool
+
+  pure val MAX_TRANSACTIONS = 4
+  pure val PASSWORD = 1
+  pure val VALUES = Map(1 -> "b", 2 -> "c", 3 -> "d", 4 -> "e")
+
+  // The password after the last change that was answered.
+  var current: Value
+  // The change that has no answer yet. The user makes only one at a time.
+  var sent: Set[TransactionId]
+  // The passwords that can be right for each login. It is the current one when the login
+  // starts, or the one from the change that has no answer.
+  var allowed: TransactionId -> Set[Value]
+
+  action start = all {
+    initWith(THREE_PROCESSES, Map(PASSWORD -> "a")),
+    current' = "a",
+    sent' = Set(),
+    allowed' = Map(),
+  }
+
+  action login = all {
+    nextTransaction <= MAX_TRANSACTIONS,
+    if (ASK_TO_READ) beginRead(PASSWORD) else readAlone,
+    current' = current,
+    sent' = sent,
+    allowed' = allowed.put(nextTransaction,
+      sent.map(id => VALUES.get(id)).union(Set(current))),
+  }
+  action readAlone = {
+    nondet shard = shards.oneOf()
+    val group = groupOf(shard)
+    val copies = copiesOf(group)
+    nondet leader = copies.keys().filter(p => copies.thinksItLeads(p)).oneOf()
+    val copy = copies.get(leader)
+    all {
+      addTransaction(shard, group, copy.term, copy.writes.after(), true),
+      keepGroups,
+    }
+  }
+
+  action begin = all {
+    nextTransaction <= MAX_TRANSACTIONS,
+    beginReadWrite(PASSWORD),
+    current' = current,
+    sent' = sent,
+    allowed' = allowed,
+  }
+  action change = {
+    nondet id = transactions.keys().exclude(allowed.keys()).oneOf()
+    all {
+      sent == Set(),
+      write(id, puts(Map(PASSWORD -> VALUES.get(id)))),
+      current' = current,
+      sent' = Set(id),
+      allowed' = allowed,
+    }
+  }
+  action answer = {
+    nondet id = sent.oneOf()
+    all {
+      if (WAIT_TO_ANSWER) statusOf(id) != Running else true,
+      unchanged,
+      current' = if (WAIT_TO_ANSWER and statusOf(id) == Aborted) current
+        else VALUES.get(id),
+      sent' = Set(),
+      allowed' = allowed,
+    }
+  }
+
+  action step = any {
+    login,
+    begin,
+    change,
+    answer,
+    all { storeStep, current' = current, sent' = sent, allowed' = allowed },
+  }
+
+  // The old password does not work after a change was answered.
+  val safe = allowed.keys().forall(id =>
+    allowed.get(id).exists(p => contents(id, only(PASSWORD)) == Map(PASSWORD -> p)))
+}
+module password_majority {
+  import password(ASK_TO_READ = true, WAIT_TO_ANSWER = true).*
+}
+module password_read_alone {
+  import password(ASK_TO_READ = false, WAIT_TO_ANSWER = true).*
+}
+module password_write_alone {
+  import password(ASK_TO_READ = true, WAIT_TO_ANSWER = false).*
 }
