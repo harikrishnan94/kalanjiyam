@@ -34,8 +34,8 @@ endfunction()
 # true in all of them, or "violation" if it must not be.
 set(next_port 8900)
 function(add_promise_check name file module promise result)
-  # Only this promise is about what happens in the end, and not about each state.
-  if(promise STREQUAL "movesEnd")
+  # Only these promises are about what happens in the end, and not about each state.
+  if(promise MATCHES "^(movesEnd|groupSettles|nobodyWaits|everyoneGetsAnAnswer)$")
     set(kind temporal)
   else()
     set(kind invariant)
@@ -61,6 +61,58 @@ macro(add_state_check file module result)
   add_promise_check(${module}.states ${file} ${module} safe ${result})
 endmacro()
 
+# The layers. Each one is proved alone, in the file with its name and _proof.
+add_examples(store_examples.qnt store_examples)
+add_state_check(store_proof.qnt store_clients ok)
+add_state_check(store_proof.qnt store_keys ok)
+add_state_check(finding_proof.qnt finding_shards ok)
+add_state_check(finding_proof.qnt finding_levels ok)
+add_state_check(finding_proof.qnt finding_deep ok)
+add_state_check(finding_proof.qnt finding_processes ok)
+add_state_check(finding_proof.qnt finding_five ok)
+add_state_check(finding_proof.qnt finding_all ok)
+add_state_check(finding_proof.qnt finding_groups ok)
+add_state_check(finding_proof.qnt finding_table_shards ok)
+add_state_check(finding_proof.qnt finding_table_levels ok)
+add_promise_check(finding_ends.moves_end finding_proof.qnt finding_ends movesEnd ok)
+add_promise_check(finding_ends.group_settles finding_proof.qnt finding_ends groupSettles ok)
+add_state_check(copies_proof.qnt copies_four ok)
+add_state_check(copies_proof.qnt copies_five ok)
+add_state_check(copies_proof.qnt copies_joins ok)
+add_state_check(copies_proof.qnt copies_joins_five ok)
+add_state_check(transactions_proof.qnt transactions_clients ok)
+add_state_check(transactions_proof.qnt transactions_give_up ok)
+add_state_check(transactions_proof.qnt transactions_moves ok)
+add_state_check(transactions_proof.qnt transactions_leaders ok)
+add_state_check(transactions_proof.qnt transactions_splits ok)
+add_state_check(transactions_proof.qnt transactions_shards ok)
+add_state_check(messages_proof.qnt messages_groups ok)
+add_state_check(messages_proof.qnt messages_keys ok)
+add_state_check(messages_proof.qnt messages_moves ok)
+add_state_check(messages_proof.qnt messages_end ok)
+add_promise_check(messages_end.moves_end messages_proof.qnt messages_end movesEnd ok)
+add_promise_check(
+  messages_end_groups.moves_end messages_proof.qnt messages_end_groups movesEnd ok
+)
+add_state_check(joining_proof.qnt joining_groups ok)
+add_state_check(joining_proof.qnt joining_processes ok)
+add_promise_check(joining_groups.nobody_waits joining_proof.qnt joining_groups nobodyWaits ok)
+add_promise_check(
+  joining_processes.nobody_waits joining_proof.qnt joining_processes nobodyWaits ok
+)
+
+# The big model, on the simple models of the layers.
+add_state_check(cluster_proof.qnt cluster_clients ok)
+add_state_check(cluster_proof.qnt cluster_groups ok)
+add_state_check(cluster_proof.qnt cluster_splits ok)
+add_state_check(cluster_proof.qnt cluster_merges ok)
+add_state_check(cluster_proof.qnt cluster_shards ok)
+add_state_check(cluster_proof.qnt cluster_beside ok)
+add_promise_check(
+  cluster_answers.answers cluster_proof.qnt cluster_answers everyoneGetsAnAnswer ok
+)
+
+# The older model of the whole store.
 add_state_check(promises.qnt promises_clients ok)
 add_state_check(promises.qnt promises_leaders ok)
 add_state_check(promises.qnt promises_five ok)

@@ -38,7 +38,7 @@ clangd from LLVM 23 in your editor.
 
 ## Layout
 
-- [`model`](model/kalanjiyam.qnt): what the store promises, with proofs, and what it
+- [`model`](model/cluster.qnt): what the store promises, with proofs, and what it
   takes as true, in [Quint](https://quint.sh).
 - [`api`](api/kalanjiyam_client.proto): a sketch of the API. The model overrides it.
 - `scripts`: tools for development and CI.
