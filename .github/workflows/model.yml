@@ -10,9 +10,14 @@ permissions:
   contents: read
 
 jobs:
-  check:
-    name: Quint model
+  # One machine would need hours for all checks. So each part takes every sixth one.
+  part:
+    name: Quint model, part ${{ matrix.part }}
     runs-on: ubuntu-26.04
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [1, 2, 3, 4, 5, 6]
 
     steps:
       - name: Check out repository
@@ -25,5 +30,24 @@ jobs:
       - name: Install the tools
         run: scripts/install_dev_tools.sh
 
+      - name: Install Quint
+        run: |
+          cmake --preset model
+          cmake --build --preset model
+
+      # One check at a time, because each can take 8 of the 16 GB of memory.
       - name: Check the model
-        run: cmake --workflow model
+        run: >-
+          ctest --preset model --parallel 1
+          --tests-information ${{ matrix.part }},,${{ strategy.job-total }}
+
+  # A merge needs the check with this name.
+  check:
+    name: Quint model
+    needs: part
+    if: always()
+    runs-on: ubuntu-26.04
+
+    steps:
+      - name: Check that all parts passed
+        run: test "${{ needs.part.result }}" = success
