@@ -29,12 +29,20 @@ function(add_examples file module)
   )
 endfunction()
 
+# Only these promises are about what happens in the end, and not about each state.
+set(
+  promises_about_the_end
+  everyMoveEnds
+  everyGroupGetsToChangeMembers
+  noProcessWaitsForever
+  everyClientGetsAnAnswer
+)
+
 # Goes through every state that a module can reach. The result is "ok" if the promise is
 # true in all of them, or "violation" if it must not be.
 set(next_port 8900)
 function(add_promise_check name file module promise result)
-  # Only these promises are about what happens in the end, and not about each state.
-  if(promise MATCHES "^(movesEnd|groupSettles|nobodyWaits|everyoneGetsAnAnswer)$")
+  if(promise IN_LIST promises_about_the_end)
     set(kind temporal)
   else()
     set(kind invariant)
@@ -55,9 +63,9 @@ function(add_promise_check name file module promise result)
   set(next_port ${next_port} PARENT_SCOPE)
 endfunction()
 
-# Checks safe, which has all promises of a module.
+# Checks allPromisesHold, which has all promises of a module about its states.
 macro(add_state_check file module result)
-  add_promise_check(${module}.states ${file} ${module} safe ${result})
+  add_promise_check(${module}.states ${file} ${module} allPromisesHold ${result})
 endmacro()
 
 # The layers. Each one is proved alone, in the file with its name and _promises.
@@ -75,8 +83,11 @@ add_state_check(tree_promises.qnt tree_all ok)
 add_state_check(tree_promises.qnt tree_groups ok)
 add_state_check(tree_promises.qnt tree_table_shards ok)
 add_state_check(tree_promises.qnt tree_table_levels ok)
-add_promise_check(tree_ends.moves_end tree_promises.qnt tree_ends movesEnd ok)
-add_promise_check(tree_ends.group_settles tree_promises.qnt tree_ends groupSettles ok)
+add_promise_check(tree_ends.moves_end tree_promises.qnt tree_ends everyMoveEnds ok)
+add_promise_check(
+  tree_ends.members_can_change tree_promises.qnt tree_ends
+  everyGroupGetsToChangeMembers ok
+)
 add_state_check(raft_promises.qnt raft_four ok)
 add_state_check(raft_promises.qnt raft_five ok)
 add_state_check(raft_promises.qnt raft_joins ok)
@@ -93,15 +104,21 @@ add_state_check(messages_promises.qnt messages_groups ok)
 add_state_check(messages_promises.qnt messages_keys ok)
 add_state_check(messages_promises.qnt messages_moves ok)
 add_state_check(messages_promises.qnt messages_end ok)
-add_promise_check(messages_end.moves_end messages_promises.qnt messages_end movesEnd ok)
 add_promise_check(
-  messages_end_groups.moves_end messages_promises.qnt messages_end_groups movesEnd ok
+  messages_end.moves_end messages_promises.qnt messages_end everyMoveEnds ok
+)
+add_promise_check(
+  messages_end_groups.moves_end messages_promises.qnt messages_end_groups everyMoveEnds ok
 )
 add_state_check(joining_promises.qnt joining_groups ok)
 add_state_check(joining_promises.qnt joining_processes ok)
-add_promise_check(joining_groups.nobody_waits joining_promises.qnt joining_groups nobodyWaits ok)
 add_promise_check(
-  joining_processes.nobody_waits joining_promises.qnt joining_processes nobodyWaits ok
+  joining_groups.nobody_waits joining_promises.qnt joining_groups
+  noProcessWaitsForever ok
+)
+add_promise_check(
+  joining_processes.nobody_waits joining_promises.qnt joining_processes
+  noProcessWaitsForever ok
 )
 
 # The big model, on the simple models of the layers.
@@ -112,14 +129,15 @@ add_state_check(promises.qnt promises_merges ok)
 add_state_check(promises.qnt promises_shards ok)
 add_state_check(promises.qnt promises_beside ok)
 add_promise_check(
-  promises_answers.answers promises.qnt promises_answers everyoneGetsAnAnswer ok
+  promises_answers.answers promises.qnt promises_answers
+  everyClientGetsAnAnswer ok
 )
 
 include(broken_rules.cmake)
 
 # What clients can build on the store. The second one of each pair breaks a rule for them.
-add_state_check(store_test.qnt on_call_tracked ok)
-add_state_check(store_test.qnt on_call_untracked violation)
+add_state_check(store_test.qnt on_call_watched ok)
+add_state_check(store_test.qnt on_call_unwatched violation)
 add_state_check(store_test.qnt moving_item_snapshot ok)
 add_state_check(store_test.qnt moving_item_now violation)
 add_state_check(store_test.qnt job_queue_watched ok)

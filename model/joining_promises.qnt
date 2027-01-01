@@ -1,89 +1,144 @@
-// Proof for joining.qnt: no process is ever in two groups. The sizes are at the end.
+// JOINING PROMISES: no process is ever in two groups, and none waits forever.
+//
+// Proof for joining.qnt. This is also true if messages get lost.
 module joining_promises {
   import joining.* from "./joining"
 
-  const GROUPS: int
-  const PROCESSES: int
-  // The checker needs an end to this: how many offers each group makes, and how many
-  // agreements each process.
-  const COUNT: int
-  // How many messages get lost.
-  const LOSSES: int
+  // ===== 1. THE SIZES: each proof at the end sets them =====
 
-  var lost: int
+  const GROUP_COUNT: int
+  const PROCESS_COUNT: int
 
-  def groupsWith(process: int): Set[int] =
-    groups.keys().filter(g => groups.get(g).members.keys().contains(process))
-  val oneGroup = processes.keys().forall(p => groupsWith(p).size() <= 1)
-  // A process that is in a group knows that it is not free. The group knows its
-  // agreement.
-  val membersKnow = processes.keys().forall(p => groupsWith(p).forall(g =>
-    groups.get(g).members.get(p) == processes.get(p).agreed.agreement))
-  val safe = oneGroup and membersKnow
+  // The checker needs an end to all that can go on forever. So these are limits.
 
-  // Every process is free at some time, or it is in a group. So it does not wait forever
-  // for a group that has said no or has removed it.
-  temporal nobodyWaits = strongFair(answers, (groups, processes, messages)) implies
-    1.to(PROCESSES).forall(p => always(eventually(
-      processes.get(p).agreed == NOTHING_AGREED or groupsWith(p) != Set())))
+  // The highest number of an invitation, and of an answer. The counters start at 1. So
+  // each group makes one invitation less than this, and each process gives one answer
+  // less.
+  const MAX_INVITATIONS: int
+  const MAX_LOST_MESSAGES: int
 
-  // Each group has one process, and any others are free.
+  // ===== 2. WHAT THE PROOF REMEMBERS =====
+
+  var lostMessageCount: int
+
+  // ===== 3. THE PROMISES =====
+
+  def groupsWithMember(process: int): Set[int] =
+    groups.keys().filter(id => groups.get(id).members.keys().contains(process))
+
+  // route.qnt takes this as true: two groups never have a process in common.
+  val processIsInAtMostOneGroup =
+    processes.keys().forall(process => groupsWithMember(process).size() <= 1)
+
+  // A process that is in a group knows that it is not free. The group and the process
+  // know the same answer number.
+  val membersKnowTheirGroup = processes.keys().forall(process => {
+    val numberInProcess = processes.get(process).acceptedInvitation.answerNumber
+    groupsWithMember(process).forall(id =>
+      groups.get(id).members.get(process) == numberInProcess)
+  })
+
+  val allPromisesHold = and { processIsInAtMostOneGroup, membersKnowTheirGroup }
+
+  // No process waits forever. Again and again, it is free or it is in a group. So it does
+  // not wait forever for a group that has said no or has removed it.
+  //
+  // This takes as true that a message comes at some time if it is sent again and again.
+  // strongFair says this: if messagesAreAnswered is possible again and again, it happens.
+  temporal noProcessWaitsForever =
+    strongFair(messagesAreAnswered, (groups, processes, sentMessages)) implies
+      1.to(PROCESS_COUNT).forall(process => always(eventually(or {
+        processes.get(process).acceptedInvitation == NO_ACCEPTED_INVITATION,
+        groupsWithMember(process) != Set(),
+      })))
+
+  // ===== 4. THE STEPS THAT THE CHECKER TRIES =====
+
+  // Process 1 is in group 1, process 2 is in group 2, and so on. If there are more
+  // processes than groups, the others are free. If there are more groups, they are empty.
   action start = all {
-    groups' = 1.to(GROUPS).mapBy(g => {
-      members: if (g <= PROCESSES) Map(g -> 1) else Map(), offer: 0, count: 1 }),
-    processes' = 1.to(PROCESSES).mapBy(p => { count: 1, agreed:
-      if (p <= GROUPS) { to: p, offer: 1, agreement: 1 } else NOTHING_AGREED }),
-    messages' = Set(),
-    lost' = 0,
+    groups' = 1.to(GROUP_COUNT).mapBy(id => {
+      members: if (id <= PROCESS_COUNT) Map(id -> 1) else Map(),
+      openInvitation: 0,
+      invitationCounter: 1,
+    }),
+    processes' = 1.to(PROCESS_COUNT).mapBy(id => {
+      acceptedInvitation:
+        if (id <= GROUP_COUNT) { group: id, invitationNumber: 1, answerNumber: 1 }
+        else NO_ACCEPTED_INVITATION,
+      answerCounter: 1,
+    }),
+    sentMessages' = Set(),
+    lostMessageCount' = 0,
   }
-  action step = any {
-    answers,
-    {
-      nondet group = groups.keys().oneOf()
-      nondet process = processes.keys().oneOf()
-      all {
-        lost' = lost,
-        any {
-          all { groups.get(group).count < COUNT, invites(group, process) },
-          removes(group, process),
-          {
-            nondet message = messages.filter(m => isInvitationFor(m, process)).oneOf()
-            all { processes.get(process).count < COUNT, gets(message) }
-          },
-        },
-      }
-    },
-    {
-      nondet message = messages.oneOf()
-      all { lost < LOSSES, lost' = lost + 1, loses(message) }
-    },
-  }
-  action answers = all {
-    lost' = lost,
+
+  // Each step is one of these three.
+  action step = any { messagesAreAnswered, somethingNewStarts, messageGetsLost }
+
+  // A process sends its answer again, or a message arrives that is not an invitation.
+  action messagesAreAnswered = all {
+    lostMessageCount' = lostMessageCount,
     any {
       {
         nondet process = processes.keys().oneOf()
-        asksAgain(process)
+        processRepeatsAnswer(process)
       },
       {
-        nondet message = messages.filter(m =>
-          processes.keys().forall(p => not(isInvitationFor(m, p)))).oneOf()
-        gets(message)
+        nondet message = sentMessages.filter(m =>
+          processes.keys().forall(process => not(isInvitationFor(m, process)))).oneOf()
+        receiveMessage(message)
       },
     },
   }
-  pure def isInvitationFor(message: Message, id: int): bool =
-    match message { | Invites(m) => m.process == id | _ => false }
+
+  // A group invites or removes a process, or a process gets an invitation. Here are the
+  // limits for the checker.
+  action somethingNewStarts = {
+    nondet id = groups.keys().oneOf()
+    nondet process = processes.keys().oneOf()
+    all {
+      lostMessageCount' = lostMessageCount,
+      any {
+        all {
+          groups.get(id).invitationCounter < MAX_INVITATIONS,
+          groupInvitesProcess(id, process),
+        },
+        groupRemovesProcess(id, process),
+        {
+          nondet invitation =
+            sentMessages.filter(m => isInvitationFor(m, process)).oneOf()
+          all {
+            processes.get(process).answerCounter < MAX_INVITATIONS,
+            receiveMessage(invitation),
+          }
+        },
+      },
+    }
+  }
+
+  action messageGetsLost = {
+    nondet message = sentMessages.oneOf()
+    all {
+      lostMessageCount < MAX_LOST_MESSAGES,
+      lostMessageCount' = lostMessageCount + 1,
+      networkLosesMessage(message),
+    }
+  }
+
+  pure def isInvitationFor(message: Message, process: int): bool =
+    match message { | InviteProcess(m) => m.process == process | _ => false }
 }
 
-// The proofs. Each one goes through every case for its numbers.
+// ===== 5. THE PROOFS: each one goes through every case for its sizes =====
 
 // 3 groups that want the same process, and 2 lost messages.
 module joining_groups {
-  import joining_promises(GROUPS = 3, PROCESSES = 1, COUNT = 3, LOSSES = 2).*
+  import joining_promises(
+    GROUP_COUNT = 3, PROCESS_COUNT = 1, MAX_INVITATIONS = 3, MAX_LOST_MESSAGES = 2).*
 }
 
 // 2 groups and 3 processes, and 2 lost messages.
 module joining_processes {
-  import joining_promises(GROUPS = 2, PROCESSES = 3, COUNT = 2, LOSSES = 2).*
+  import joining_promises(
+    GROUP_COUNT = 2, PROCESS_COUNT = 3, MAX_INVITATIONS = 2, MAX_LOST_MESSAGES = 2).*
 }

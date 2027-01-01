@@ -38,7 +38,7 @@ clangd from LLVM 23 in your editor.
 
 ## Layout
 
-- [`model`](model/kalanjiyam.qnt): what the store promises, with proofs, and what it
-  takes as true, in [Quint](https://quint.sh).
+- [`model`](model/README.md): what the store promises, with proofs, and what it takes as
+  true, in [Quint](https://quint.sh). Its README explains how to read it.
 - `scripts`: tools for development and CI.
 - [`AGENTS.md`](AGENTS.md): the rules for code, names, and docs.

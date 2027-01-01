@@ -1,128 +1,233 @@
-// Real model: groups send messages to let a process join. joining_promises.qnt proves
-// that no process is ever in two groups. route.qnt takes this as true.
+// JOINING: how a process joins a group, and never two groups.
 //
-// Messages can get lost, come late, or come many times, as in messages.qnt. It goes like
-// this, and it is the same idea as the start of a move there:
+// Real model. joining_promises.qnt proves that no process is ever in two groups.
+// route.qnt takes this as true.
 //
-//   group                process
-//   Invites  -------->               The group can still say no.
-//            <--------  Agrees       From now on, the process refuses all other groups.
-//   The process is in the group now. The group removes it at some time, or never.
-//   Frees    -------->               The process can agree again. The group also sends
-//                                    this if it says no.
+// THE STORY
 //
-// The one that waits is the process. It repeats Agrees until it is free, and the group
-// answers every time. So a process can be down when its group removes it. While it is in
-// the group, it gets no answer.
+// Groups and processes can only send messages. Each message can get lost, come late, or
+// come many times, as in messages.qnt. A process joins like this. It is the same idea as
+// the start of a shard move there:
 //
-// Each step of a group is one entry in its list. So the group tells others only what a
-// majority has. When it adds or removes the process, raft.qnt says how. route.qnt
-// says when: never during a move, and never the last process.
+//   group                          process
+//   InviteProcess    -------->                       The group can still say no.
+//                    <--------  AcceptInvitation     From now on, the process ignores all
+//                                                    other groups.
 //
-// Taken as true here: a message for a group finds it at some time, as in messages.qnt.
+//   Now the group adds the process. It removes the process at some time, or never.
 //
-// Only in the model: a group can look empty, because the processes that never move are
-// not here.
+//   ReleaseProcess   -------->                       The process is free, and can join
+//                                                    another group. The group also sends
+//                                                    this if it says no.
+//
+// The one that waits is the process, and not the group. It sends AcceptInvitation again
+// and again until it is free, also while it is in the group. While it is in the group, it
+// gets no answer. In all other cases, the group adds it, or answers with ReleaseProcess.
+// So a process can be down when its group removes it. It asks again later, and then
+// learns that it is free.
+//
+// Each step of a group is one entry in its log. So the group tells others only what a
+// majority has. raft.qnt says how a group adds or removes a process. route.qnt says when:
+// never during a move of a shard, and never the last process.
+//
+// TAKEN AS TRUE
+//
+// A message for a group finds it at some time, as in messages.qnt.
+//
+// ONLY IN THE MODEL
+//
+// A group can look empty, because the processes that never join or leave are not here.
 module joining {
-  type Message =
-      Invites({ from: int, process: int, offer: int })
-    | Agrees({ process: int, to: int, offer: int, agreement: int })
-    // The process is not in the group for this agreement, and never will be again.
-    | Frees({ process: int, agreement: int })
 
+  // ===== 1. WHAT THE DATA LOOKS LIKE =====
+
+  // Groups and processes are numbers here.
+
+  type Message =
+      // Group: do you want to join?
+      InviteProcess({ from: int, process: int, invitationNumber: int })
+      // Process: yes, and I ignore all other groups.
+    | AcceptInvitation(
+        { process: int, to: int, invitationNumber: int, answerNumber: int })
+      // Group: this answer no longer counts. It will not bring you into this group later.
+    | ReleaseProcess({ process: int, answerNumber: int })
+
+  // What one group knows.
   type Group = {
-    // The processes in the group, each with its agreement.
+    // The processes in the group, each with the number of the answer that brought it in.
     members: int -> int,
-    // The offer that still holds, or 0, and how many offers it has made.
-    offer: int,
-    count: int,
+    // The number of its invitation that still holds, or 0. It has at most one.
+    openInvitation: int,
+    // Gives each invitation of this group its own number.
+    invitationCounter: int,
   }
-  type Member = {
-    // Its agreement that still holds. If there is none, NOTHING_AGREED.
-    agreed: { to: int, offer: int, agreement: int },
-    // How many agreements it has made.
-    count: int,
+
+  // What one process knows.
+  type ProcessState = {
+    // The invitation that it has accepted, until the group releases it. If there is none,
+    // NO_ACCEPTED_INVITATION.
+    acceptedInvitation: { group: int, invitationNumber: int, answerNumber: int },
+    // Gives each answer of this process its own number.
+    answerCounter: int,
   }
-  pure val NOTHING_AGREED = { to: 0, offer: 0, agreement: 0 }
+  pure val NO_ACCEPTED_INVITATION = { group: 0, invitationNumber: 0, answerNumber: 0 }
+
+  // ===== 2. THE STATE: everything that can change =====
 
   var groups: int -> Group
-  var processes: int -> Member
-  // Every message that was sent, and did not get lost.
-  var messages: Set[Message]
+  var processes: int -> ProcessState
 
-  action groupDoes(id: int, new: Group, sent: Set[Message]): bool = all {
-    groups' = groups.set(id, new),
+  // Every message that was sent, and did not get lost. A message stays here after someone
+  // has received it. So it can come again.
+  var sentMessages: Set[Message]
+
+  // ===== 3. QUESTIONS ABOUT THE STATE: these change nothing =====
+
+  // What a process in this state sends, again and again until the group releases it.
+  pure def answerToRepeat(id: int, process: ProcessState): Set[Message] = {
+    val accepted = process.acceptedInvitation
+    if (accepted == NO_ACCEPTED_INVITATION) Set()
+    else Set(AcceptInvitation({ process: id, to: accepted.group,
+      invitationNumber: accepted.invitationNumber, answerNumber: accepted.answerNumber }))
+  }
+
+  // ===== 4. WHAT EACH ONE DOES BY ITSELF: each action is one step =====
+
+  // WHO    any group. All actions of a group below use this one.
+  // WHAT   gets a new state, and sends these messages
+  action groupActs(id: int, newState: Group, newMessages: Set[Message]): bool = all {
+    groups' = groups.set(id, newState),
     processes' = processes,
-    messages' = messages.union(sent),
-  }
-  // Then the process sends what follows from its new state.
-  action processDoes(id: int, new: Member): bool = all {
-    groups' = groups,
-    processes' = processes.set(id, new),
-    messages' = messages.union(
-      if (new.agreed == NOTHING_AGREED) Set() else Set(Agrees({ process: id,
-        to: new.agreed.to, offer: new.agreed.offer, agreement: new.agreed.agreement }))),
+    sentMessages' = sentMessages.union(newMessages),
   }
 
-  // Its last offer no longer holds then.
-  action invites(id: int, process: int): bool = {
+  // WHO    any process. All actions of a process below use this one.
+  // WHAT   gets a new state, and sends what follows from it
+  action processActs(id: int, newState: ProcessState): bool = all {
+    groups' = groups,
+    processes' = processes.set(id, newState),
+    sentMessages' = sentMessages.union(answerToRepeat(id, newState)),
+  }
+
+  // WHO    any group
+  // WHAT   invites a process. Its last invitation no longer holds then.
+  // WHEN   the process is not in this group
+  action groupInvitesProcess(id: int, process: int): bool = {
     val group = groups.get(id)
-    val offer = group.count + 1
+    val invitationNumber = group.invitationCounter + 1
+    val withInvitation = { ...group, openInvitation: invitationNumber,
+      invitationCounter: invitationNumber }
     all {
       not(group.members.keys().contains(process)),
-      groupDoes(id, { ...group, offer: offer, count: offer },
-        Set(Invites({ from: id, process: process, offer: offer }))),
+      groupActs(id, withInvitation, Set(InviteProcess(
+        { from: id, process: process, invitationNumber: invitationNumber }))),
     }
   }
-  action removes(id: int, process: int): bool = {
+
+  // WHO    any group
+  // WHAT   removes one of its processes, and tells it that it is free
+  // WHEN   always. route.qnt says when a real group does this.
+  action groupRemovesProcess(id: int, process: int): bool = {
     val group = groups.get(id)
-    val left = group.members.keys().exclude(Set(process))
+    val remaining = group.members.keys().exclude(Set(process))
+    val withoutProcess = { ...group, members: remaining.mapBy(p => group.members.get(p)) }
     all {
       group.members.keys().contains(process),
-      groupDoes(id, { ...group, members: left.mapBy(p => group.members.get(p)) },
-        Set(Frees({ process: process, agreement: group.members.get(process) }))),
+      groupActs(id, withoutProcess, Set(ReleaseProcess(
+        { process: process, answerNumber: group.members.get(process) }))),
     }
   }
 
-  action asksAgain(process: int): bool = processDoes(process, processes.get(process))
+  // WHO    any process
+  // WHAT   sends its answer again, because a message can get lost
+  // WHEN   always. If the process is free, nothing changes.
+  action processRepeatsAnswer(id: int): bool = processActs(id, processes.get(id))
 
-  // What the receiver of a message does. Each message can come at any time, and again.
-  action gets(message: Message): bool = match message {
-    | Invites(m) => {
-        val process = processes.get(m.process)
-        val agreement = process.count + 1
-        all {
-          process.agreed == NOTHING_AGREED,
-          processDoes(m.process, { count: agreement,
-            agreed: { to: m.from, offer: m.offer, agreement: agreement } }),
-        }
-      }
-    | Agrees(m) => {
-        val group = groups.get(m.to)
-        val holds = group.offer == m.offer
-        val isIn = group.members.keys().contains(m.process) and
-          group.members.get(m.process) == m.agreement
-        val refusal = Set(Frees({ process: m.process, agreement: m.agreement }))
-        any {
-          all { holds, groupDoes(m.to, { ...group,
-            offer: 0, members: group.members.put(m.process, m.agreement) }, Set()) },
-          // From now on, the offer no longer holds. So the group cannot add it later.
-          all { holds, groupDoes(m.to, { ...group, offer: 0 }, refusal) },
-          all { not(holds) and not(isIn), groupDoes(m.to, group, refusal) },
-        }
-      }
-    | Frees(m) => {
-        val process = processes.get(m.process)
-        all {
-          process.agreed.agreement == m.agreement,
-          processDoes(m.process, { ...process, agreed: NOTHING_AGREED }),
-        }
-      }
+  // ===== 5. WHAT EACH ONE DOES WITH A MESSAGE: each action is one step =====
+
+  // A message can come at any time, and more than once. So each action first checks
+  // whether the message is still of use.
+
+  // WHO    a process gets InviteProcess
+  // WHAT   accepts the invitation. It sends AcceptInvitation until it is free.
+  // WHEN   it is free
+  action processReceivesInvitation(
+    message: { from: int, process: int, invitationNumber: int }
+  ): bool = {
+    val process = processes.get(message.process)
+    val isFree = process.acceptedInvitation == NO_ACCEPTED_INVITATION
+    val answerNumber = process.answerCounter + 1
+    val accepted = { group: message.from, invitationNumber: message.invitationNumber,
+      answerNumber: answerNumber }
+    all {
+      isFree,
+      processActs(message.process,
+        { acceptedInvitation: accepted, answerCounter: answerNumber }),
+    }
   }
-  // Nobody gets it, unless someone sends it again.
-  action loses(message: Message): bool = all {
-    messages.contains(message),
-    messages' = messages.exclude(Set(message)),
+
+  // WHO    a group gets AcceptInvitation
+  // WHAT   one of three things:
+  //        - It adds the process.
+  //        - It withdraws the invitation, and releases the process. From now on, the
+  //          invitation no longer holds. So the group cannot add the process for this
+  //          answer later.
+  //        - It releases the process again, if the invitation no longer holds.
+  // WHEN   always. But if the process is in the group for this answer, the group says
+  //        nothing.
+  action groupReceivesAcceptance(
+    message: { process: int, to: int, invitationNumber: int, answerNumber: int }
+  ): bool = {
+    val group = groups.get(message.to)
+    val invitationStillHolds = group.openInvitation == message.invitationNumber
+    val isMember = group.members.keys().contains(message.process) and
+      group.members.get(message.process) == message.answerNumber
+    val release =
+      ReleaseProcess({ process: message.process, answerNumber: message.answerNumber })
+    val withProcess = { ...group, openInvitation: 0,
+      members: group.members.put(message.process, message.answerNumber) }
+    any {
+      all {
+        invitationStillHolds,
+        groupActs(message.to, withProcess, Set()),
+      },
+      all {
+        invitationStillHolds,
+        groupActs(message.to, { ...group, openInvitation: 0 }, Set(release)),
+      },
+      all {
+        not(invitationStillHolds) and not(isMember),
+        groupActs(message.to, group, Set(release)),
+      },
+    }
+  }
+
+  // WHO    a process gets ReleaseProcess
+  // WHAT   is free, and can accept another invitation
+  // WHEN   the message is about its present answer
+  action processReceivesRelease(message: { process: int, answerNumber: int }): bool = {
+    val process = processes.get(message.process)
+    val isForThisAnswer = process.acceptedInvitation.answerNumber == message.answerNumber
+    all {
+      isForThisAnswer,
+      processActs(message.process,
+        { ...process, acceptedInvitation: NO_ACCEPTED_INVITATION }),
+    }
+  }
+
+  // ===== 6. THE NETWORK =====
+
+  // A message arrives. Here m is what is in the message.
+  action receiveMessage(message: Message): bool = match message {
+    | InviteProcess(m) => processReceivesInvitation(m)
+    | AcceptInvitation(m) => groupReceivesAcceptance(m)
+    | ReleaseProcess(m) => processReceivesRelease(m)
+  }
+
+  // A message gets lost. Nobody receives it, unless someone sends it again.
+  action networkLosesMessage(message: Message): bool = all {
+    sentMessages.contains(message),
+    sentMessages' = sentMessages.exclude(Set(message)),
     groups' = groups,
     processes' = processes,
   }

@@ -1,175 +1,259 @@
-// Proof for raft.qnt: it acts like log.qnt. The sizes are at the end.
+// RAFT PROMISES: the processes of raft.qnt act like the one log in log.qnt.
+//
+// Proof. The checker goes through every state that a small group can reach, and checks
+// each promise in it. The sizes of the groups are at the end.
+//
+// HOW THE PROOF WORKS
+//
+// The proof looks at the real group from outside, as if it had only one log. That is
+// asSimpleLog. It also remembers how this log looked one step before. Then each step of
+// the processes must be an allowed step of the simple log.
+//
+//   before the step    asSimpleLog was [A, B], 1 committed       <- stateBefore
+//   the step           process 2 copies B from the leader
+//   after the step     asSimpleLog is [A, B], 2 committed        <- allowed: B commits
 module raft_promises {
   import pezhai.* from "./pezhai"
   import log.* from "./log"
   import raft.* from "./raft"
 
-  // The group starts with this many processes.
-  const FIRST_ONES: int
-  // These can be in the group.
-  const PROCESSES: Set[Process]
-  // The checker needs an end to these two.
-  const ENTRIES: int
-  const NEW_LEADERS: int
+  // ===== 1. THE SIZES: each proof at the end sets them =====
 
-  // What the group looked like one step before.
-  var last: Log[Write]
-  // The entry that a leader got in the last step, and the term of this leader. The term
-  // is 0 if there was none.
-  var given: { entry: Write, term: int }
-  // The processes one step before, and the change of them that waited then.
-  var lastProcesses: Set[Process]
-  var lastChange: int
-  var nextEntry: int
+  // The group starts with the processes 1 up to this number.
+  const MEMBERS_AT_START: int
+  // All processes that can ever be in the group.
+  const ALL_PROCESSES: Set[Process]
+  // The checker needs an end to these two. The first leader does not count.
+  const MAX_ENTRIES: int
+  const MAX_NEW_LEADERS: int
 
-  // The list that the group looks like: the one of its leader.
-  def whole: Log[Write] = {
-    val leader = copies.keys().filter(p => copies.leads(p)).fold(0, (_, p) => p)
-    { entries: copies.get(leader).writes, committed: copies.committedBy(leader),
-      term: copies.get(leader).term }
+  // If there are more processes than members at the start, then processes join and leave.
+  pure val MEMBERS_CAN_CHANGE = ALL_PROCESSES.size() > MEMBERS_AT_START
+
+  // ===== 2. WHAT THE PROOF REMEMBERS =====
+
+  // One step before: the simple log, the members, and the waiting member change.
+  var stateBefore: Log[LogEntry]
+  var membersBefore: Set[Process]
+  var memberChangePositionBefore: int
+
+  // The entry that a leader added in the last step, and the term of this leader.
+  // NO_APPEND if the last step was another one.
+  var lastAppend: { entry: LogEntry, term: int }
+  pure val NO_APPEND = { entry: { writeId: 0, shardIsMoving: false }, term: 0 }
+
+  // The number for the next entry. So all entries differ.
+  var nextWriteId: int
+
+  // ===== 3. WHAT THE GROUP LOOKS LIKE FROM OUTSIDE =====
+
+  def realLeaders: Set[Process] = replicas.keys().filter(p => isRealLeader(p))
+
+  // The one log that the group looks like: the log of its real leader.
+  def asSimpleLog: Log[LogEntry] = {
+    // Takes the only element of the set.
+    val leader = realLeaders.fold(0, (_, p) => p)
+    {
+      entries: replicas.get(leader).log,
+      committedCount: committedCount(leader),
+      leaderTerm: replicas.get(leader).term,
+    }
   }
 
-  // Exactly one process leads. Others can think so, but they find out when they ask a
-  // majority. So a leader that has asked one can answer from the committed entries.
-  val oneLeads = copies.keys().filter(p => copies.leads(p)).size() == 1
-  // No committed entry gets lost, or changes its place.
-  val committedStays = and {
-    last.committed <= whole.committed,
-    last.committedOnes() == whole.entries.slice(0, last.committed),
+  // ===== 4. THE PROMISES =====
+
+  // Others can believe that they lead. But they find out when they ask a majority. So a
+  // leader that has asked a majority can answer from its committed entries.
+  val exactlyOneRealLeader = realLeaders.size() == 1
+
+  // No committed entry gets lost, or changes its place in the log.
+  val committedEntriesNeverChange = and {
+    stateBefore.committedCount <= asSimpleLog.committedCount,
+    committedEntries(stateBefore) ==
+      asSimpleLog.entries.slice(0, stateBefore.committedCount),
   }
-  // A leader can get an entry and have it committed in one step, if it is alone. So give
-  // comes first, and then the other steps.
-  val actsLikeTheLog = {
-    val before = if (given.term == 0) last else last.give(given.term, given.entry)
-    before.isLogStep(whole)
+
+  // Each step of the processes is a step of the simple log. A group with one process adds
+  // an entry and commits it in the same step. So the append comes first, and then the
+  // other steps.
+  val everyStepIsALogStep = {
+    val afterAppend = if (lastAppend == NO_APPEND) stateBefore
+      else logAfterAppend(stateBefore, lastAppend.term, lastAppend.entry)
+    isAllowedLogStep(afterAppend, asSimpleLog)
   }
-  // transaction.qnt uses the steps of the log. So isLogStep must refuse what these can
-  // never do.
-  val isLogStepIsRight = and {
-    not(whole.isLogStep(whole.give(whole.term, NONE.entry))),
-    0.to(whole.entries.length()).forall(count => {
-      val more = whole.commitTo(count)
-      whole.isLogStep(more) == whole.canCommitTo(count) and
-        whole.isLogStep(more.replaceLeader()) == whole.canCommitTo(count)
+
+  // isAllowedLogStep in log.qnt gives the right answer. It says yes to a commit, and to a
+  // commit with a new leader after it, exactly if canCommitUpTo allows this count. And it
+  // says no to an append. transaction.qnt relies on these steps.
+  val logStepCheckIsExact = and {
+    // An append: the check cannot know whether a leader really got this entry.
+    not(isAllowedLogStep(asSimpleLog,
+      logAfterAppend(asSimpleLog, asSimpleLog.leaderTerm, NO_APPEND.entry))),
+    0.to(asSimpleLog.entries.length()).forall(count => {
+      val afterCommit = logAfterCommit(asSimpleLog, count)
+      val afterBoth = logAfterLeaderChange(afterCommit)
+      val isAllowed = canCommitUpTo(asSimpleLog, count)
+      and {
+        isAllowedLogStep(asSimpleLog, afterCommit) == isAllowed,
+        isAllowedLogStep(asSimpleLog, afterBoth) == isAllowed,
+      }
     }),
   }
 
-  // When the processes change, all that stood before the change is committed.
-  val haveChanged = copies.keys() != lastProcesses
-  val nothingIsOvertaken = haveChanged implies lastChange <= whole.committed
-  // The group takes part in no move then, and no move waits in the list. route.qnt takes
-  // this as true.
-  val noMoveMeanwhile = haveChanged implies
-    whole.committed.to(whole.entries.length()).forall(count =>
-      not(whole.entries.slice(0, count).isInMove()))
+  val membersHaveChanged = replicas.keys() != membersBefore
 
-  // Less than half of the processes can be lost for good. The others can always choose a
-  // leader. Then all of its entries are committed. It is enough to look at the most that
-  // can be lost.
-  val processesCanBeLost = copies.keys().powerset()
-    .filter(lost => 2 * lost.size() < copies.keys().size() and
-      2 * lost.size() + 2 >= copies.keys().size())
-    .forall(lost => copies.keys().exists(p =>
-      copies.voters(p).exists(some => some.intersect(lost) == Set())))
-  // route.qnt takes this as true: a caller reaches the leader if the processes that it
-  // does not ask are too few for a majority. It is true if a majority leads it there.
-  val leaderIsFound =
-    copies.isMajority(copies.keys().filter(p => copies.leadsCaller(p)))
-  // Everything that a majority of the group has, also has a majority together with a new
-  // process. So a process that joins never holds up the change.
-  val joinIsNotHeldUp = copies.keys().filter(p => copies.leads(p)).forall(leader =>
-    0.to(copies.get(leader).writes.length()).forall(count =>
-      copies.majorityHas(leader, count) implies
-        copies.including(0, leader).majorityHas(leader, count)))
-  val safe = and { oneLeads, committedStays, actsLikeTheLog, isLogStepIsRight,
-    nothingIsOvertaken, noMoveMeanwhile, processesCanBeLost, leaderIsFound,
-    joinIsNotHeldUp }
+  // When a process joins or leaves, all entries before this member change are committed.
+  val memberChangeWaitsForEarlierEntries =
+    membersHaveChanged implies memberChangePositionBefore <= asSimpleLog.committedCount
 
-  pure val NONE = { entry: { id: 0, inMove: false }, term: 0 }
+  // When a process joins or leaves, no shard is on its way to or from the group. And no
+  // entry that still waits starts such a move. route.qnt takes this as true.
+  val membersStayDuringShardMove = membersHaveChanged implies
+    asSimpleLog.committedCount.to(asSimpleLog.entries.length()).forall(count =>
+      not(isShardMovingAfter(asSimpleLog.entries.slice(0, count))))
 
-  pure val canJoin = PROCESSES.size() > FIRST_ONES
-
-  action start = all {
-    copies' = 1.to(FIRST_ONES).mapBy(_ => { writes: [], leader: 1, term: 1 }),
-    change' = NO_CHANGE,
-    last' = startLog([]),
-    lastProcesses' = 1.to(FIRST_ONES),
-    lastChange' = NO_CHANGE,
-    given' = NONE,
-    nextEntry' = 1,
+  // If less than half of the processes are lost for good, the others can still elect a
+  // leader. processBecomesLeader then gives its whole log to a majority, so all of its
+  // entries are committed. It is enough to look at the largest losses.
+  val groupSurvivesLostProcesses = {
+    val memberCount = replicas.keys().size()
+    def isLessThanHalf(count) = 2 * count < memberCount
+    // With one more lost process, these would be half of the group or more.
+    val largestLosses = replicas.keys().powerset().filter(lost =>
+      isLessThanHalf(lost.size()) and not(isLessThanHalf(lost.size() + 1)))
+    def othersCanElectALeader(lost) = replicas.keys().exists(candidate =>
+      majoritiesThatElect(candidate).exists(majority =>
+        majority.intersect(lost) == Set()))
+    largestLosses.forall(lost => othersCanElectALeader(lost))
   }
+
+  // A majority of the processes sends a caller to the real leader. So a caller that asks
+  // at least half of the processes finds the leader. search.qnt takes this as true.
+  val callerFindsTheLeader =
+    isMajority(replicas, replicas.keys().filter(p => leadsCallerToRealLeader(p)))
+
+  // If a majority of the group has some entries, then so does a majority of the group
+  // with one new process. So a process that joins never holds up the member change.
+  val newMemberHoldsNothingUp = realLeaders.forall(leader =>
+    0.to(replicas.get(leader).log.length()).forall(count => {
+      // Process 0 is in no group, so it stands for any new one.
+      val newGroup = groupWithNewMember(replicas, 0, leader)
+      majorityHasEntries(replicas, leader, count) implies
+        majorityHasEntries(newGroup, leader, count)
+    }))
+
+  val allPromisesHold = and {
+    exactlyOneRealLeader,
+    committedEntriesNeverChange,
+    everyStepIsALogStep,
+    logStepCheckIsExact,
+    memberChangeWaitsForEarlierEntries,
+    membersStayDuringShardMove,
+    groupSurvivesLostProcesses,
+    callerFindsTheLeader,
+    newMemberHoldsNothingUp,
+  }
+
+  // ===== 5. THE STEPS THAT THE CHECKER TRIES =====
+
+  // Process 1 is the first leader, and all logs are empty.
+  action start = all {
+    replicas' = 1.to(MEMBERS_AT_START).mapBy(_ => { log: [], leader: 1, term: 1 }),
+    memberChangePosition' = NO_MEMBER_CHANGE,
+    stateBefore' = newLog([]),
+    membersBefore' = 1.to(MEMBERS_AT_START),
+    memberChangePositionBefore' = NO_MEMBER_CHANGE,
+    lastAppend' = NO_APPEND,
+    nextWriteId' = 1,
+  }
+
+  // One step: a leader adds an entry, or something else happens in the group.
   action step = all {
-    last' = whole,
-    lastProcesses' = copies.keys(),
-    lastChange' = change,
+    stateBefore' = asSimpleLog,
+    membersBefore' = replicas.keys(),
+    memberChangePositionBefore' = memberChangePosition,
     any {
-      {
-        nondet leader = copies.keys().oneOf()
-        // Moves make no difference if the processes stay the same.
-        nondet inMove = (if (canJoin) Set(true, false) else Set(false)).oneOf()
-        val entry = { id: nextEntry, inMove: inMove }
-        all {
-          nextEntry <= ENTRIES,
-          addEntry(leader, entry),
-          given' = { entry: entry, term: copies.get(leader).term },
-          nextEntry' = nextEntry + 1,
-        }
-      },
-      all { goesOn, given' = NONE, nextEntry' = nextEntry },
+      aLeaderAppends,
+      all { anythingElse, lastAppend' = NO_APPEND, nextWriteId' = nextWriteId },
     },
   }
-  action goesOn = {
-    nondet process = PROCESSES.oneOf()
-    nondet leader = copies.keys().oneOf()
+
+  action aLeaderAppends = {
+    nondet leader = replicas.keys().oneOf()
+    // Shard moves make a difference only if the members can change.
+    nondet shardIsMoving =
+      (if (MEMBERS_CAN_CHANGE) Set(true, false) else Set(false)).oneOf()
+    val entry = { writeId: nextWriteId, shardIsMoving: shardIsMoving }
+    all {
+      nextWriteId <= MAX_ENTRIES,
+      leaderAppendsEntry(leader, entry),
+      lastAppend' = { entry: entry, term: replicas.get(leader).term },
+      nextWriteId' = nextWriteId + 1,
+    }
+  }
+
+  action anythingElse = {
+    // Any member. The actions below check whether it leads.
+    nondet member = replicas.keys().oneOf()
     any {
       {
-        nondet count = 0.to(copies.get(leader).writes.length()).oneOf()
-        all { copies.keys().contains(process), getWrites(process, leader, count) }
+        nondet follower = replicas.keys().oneOf()
+        nondet count = 0.to(replicas.get(member).log.length()).oneOf()
+        followerCopiesLog(follower, member, count)
       },
       all {
-        process == leader and copies.newestTerm(copies.keys()) <= NEW_LEADERS,
-        startLeader(process),
+        highestTerm(replicas, replicas.keys()) <= MAX_NEW_LEADERS,
+        processBecomesLeader(member),
       },
-      all { canJoin, any {
-        all { process == leader, askForChange(leader) },
-        join(process, leader),
-        leave(process, leader),
-      } },
+      all { MEMBERS_CAN_CHANGE, membersChange(member) },
     }
+  }
+
+  action membersChange(leader: Process): bool = any {
+    leaderProposesMemberChange(leader),
+    {
+      nondet process = ALL_PROCESSES.oneOf()
+      any { processJoins(process, leader), processLeaves(process, leader) }
+    },
   }
 }
 
-// The proofs. Each one goes through every case for its numbers. NEW_LEADERS is how many
-// new leaders there are after the first one.
+// ===== 6. THE PROOFS: each one goes through every case for its sizes =====
 
 // 4 processes, 3 entries, and 3 new leaders.
 module raft_four {
   import raft_promises(
-    FIRST_ONES = 4, PROCESSES = 1.to(4), ENTRIES = 3, NEW_LEADERS = 3).*
+    MEMBERS_AT_START = 4, ALL_PROCESSES = 1.to(4),
+    MAX_ENTRIES = 3, MAX_NEW_LEADERS = 3).*
 }
 
 // 5 processes, 2 entries, and 2 new leaders.
 module raft_five {
   import raft_promises(
-    FIRST_ONES = 5, PROCESSES = 1.to(5), ENTRIES = 2, NEW_LEADERS = 2).*
+    MEMBERS_AT_START = 5, ALL_PROCESSES = 1.to(5),
+    MAX_ENTRIES = 2, MAX_NEW_LEADERS = 2).*
 }
 
 // 3 processes at first. Then they join and leave, so that there are 1 to 4. 2 entries,
 // and 2 new leaders.
 module raft_joins {
   import raft_promises(
-    FIRST_ONES = 3, PROCESSES = 1.to(4), ENTRIES = 2, NEW_LEADERS = 2).*
+    MEMBERS_AT_START = 3, ALL_PROCESSES = 1.to(4),
+    MAX_ENTRIES = 2, MAX_NEW_LEADERS = 2).*
 }
 
-// The same with 3 entries and 1 new leader. So a new leader can miss the change of the
-// processes, and also entries before it.
+// The same with 3 entries and 1 new leader. So a new leader can miss the waiting member
+// change, and also entries before it.
 module raft_joins_entries {
   import raft_promises(
-    FIRST_ONES = 3, PROCESSES = 1.to(4), ENTRIES = 3, NEW_LEADERS = 1).*
+    MEMBERS_AT_START = 3, ALL_PROCESSES = 1.to(4),
+    MAX_ENTRIES = 3, MAX_NEW_LEADERS = 1).*
 }
 
-// 4 processes at first, then 3 to 5, 1 entry, and 2 new leaders.
+// 4 processes at first. Then they join and leave, so that there are 1 to 5. 1 entry, and
+// 2 new leaders.
 module raft_joins_five {
   import raft_promises(
-    FIRST_ONES = 4, PROCESSES = 1.to(5), ENTRIES = 1, NEW_LEADERS = 2).*
+    MEMBERS_AT_START = 4, ALL_PROCESSES = 1.to(5),
+    MAX_ENTRIES = 1, MAX_NEW_LEADERS = 2).*
 }

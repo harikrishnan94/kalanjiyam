@@ -1,4 +1,16 @@
-// Proof for transaction.qnt: it acts like group.qnt. The sizes are at the end.
+// TRANSACTION PROMISES: the transactions of a real group are as simple as they look.
+//
+// Proof for transaction.qnt: it acts like the simple group in group.qnt. kalanjiyam.qnt
+// then uses only the simple one.
+//
+// HOW THE PROOF WORKS
+//
+// The checker tries every order of steps for a few clients, keys, new leaders, and
+// changes of the shards. After each step, it looks at the group from outside
+// (asSimpleGroup), and compares this with how the group looked one step before
+// (stateBefore). The change between the two must be one that the simple group can make.
+//
+// The sizes of each proof are at the end.
 module transaction_promises {
   import pezhai.* from "./pezhai"
   import log.* from "./log"
@@ -7,193 +19,297 @@ module transaction_promises {
   import group.* from "./group"
   import transaction.* from "./transaction"
 
-  const CLIENTS: int
-  const KEYS: Range
-  // The checker needs an end to these: how many new leaders there are after the first
-  // one, and how often the shards change.
-  const NEW_LEADERS: int
-  const CHANGES: int
-  // Whether the changes include those of ROUTE entries and levels.
-  const LEVELS: bool
+  // ===== 1. THE SIZES: each proof at the end sets them =====
 
-  pure val FIRST = KEYS.keysIn().mapBy(_ => "first")
-  // What a shard holds when it comes from another group. It has no other keys, so old
-  // content that comes back would show.
-  pure def moved(shard: Range): State = Map(shard.begin -> "moved")
+  const CLIENT_COUNT: int
+  const ALL_KEYS: KeyRange
+  // At most this many new leaders follow the first one. The checker needs an end to this.
+  const MAX_NEW_LEADERS: int
+  // The group changes its shards at most this many times. The checker needs an end to
+  // this too.
+  const MAX_SHARD_CHANGES: int
+  // Whether these changes include those of ROUTE entries and of tree levels.
+  const WITH_LEVEL_CHANGES: bool
+
+  // ===== 2. EXAMPLE CONTENT =====
+
+  // What the group has at the start.
+  pure val FIRST_CONTENT = keysInRange(ALL_KEYS).mapBy(_ => "first")
+  // What a shard has when it comes from another group. Only its first key has a value. So
+  // old content that comes back at another key would show.
+  pure def contentFromOtherGroup(shard: KeyRange): KeyValues = Map(shard.begin -> "moved")
   // One ROUTE entry that changes in a higher shard.
-  pure def routed(key: Key): State = Map(key -> "routed")
+  pure def changedRouteEntry(key: Key): KeyValues = Map(key -> "routed")
 
-  // What the group looked like one step before, and how many entries were committed.
-  var last: Group
-  var lastCommitted: int
-  // What the client of each transaction has asked for.
-  var sent: TransactionId -> Request
-  var changed: int
+  // ===== 3. WHAT THE PROOF REMEMBERS: the real group does not have these =====
 
-  // The simple group that this looks like. A transaction has asked for its changes there
-  // once its write is in the list.
-  def whole: Group = {
-    val ids = transactions.keys()
-    val running = ids.filter(id => isRunning(id))
-    val committed = ids.filter(id => isCommitted(id))
+  // What the group looked like one step before.
+  var stateBefore: Group
+  // How many entries were committed one step before.
+  var committedCountBefore: int
+  // The last request that the client of each transaction has sent.
+  var requestsSent: TransactionId -> CommitRequest
+  // How often the group has changed its shards so far.
+  var shardChangesSoFar: int
+
+  // ===== 4. WHAT THE REAL GROUP LOOKS LIKE FROM OUTSIDE =====
+
+  // The simple group that it looks like. There, a transaction has asked to commit as soon
+  // as its write is in the log.
+  def asSimpleGroup: Group = {
+    val allIds = transactions.keys()
+    val runningIds = allIds.filter(id => isRunning(id))
+    val committed = allIds.filter(id => isCommitted(id))
     {
-      content: log.committedOnes().contentAfter(),
-      running: running.mapBy(id => {
-        scope: transactions.get(id).shard,
-        seen: transactions.get(id).seen,
-        asked: if (log.entries.hasWrite(id)) sent.get(id) else NOTHING,
+      content: contentAfterEntries(committedEntries(log)),
+      runningTransactions: runningIds.mapBy(id => {
+        allowedRange: transactions.get(id).shard,
+        snapshot: transactions.get(id).snapshot,
+        commitRequest:
+          if (logHasWriteOf(log.entries, id)) requestsSent.get(id) else NO_REQUEST,
       }),
-      committed: committed,
-      aborted: ids.exclude(running).exclude(committed),
+      committedIds: committed,
+      abortedIds: allIds.exclude(runningIds).exclude(committed),
     }
   }
 
-  // Each step is one of the store, or the group itself changes what it holds.
-  val actsLikeTheGroup = last.isStep(whole) or (log.committed > lastCommitted and {
-    val entry = log.entries[lastCommitted]
-    // A shard gets the content that came for it.
-    def starts(old) = entry.ends == Set() and entry.starts.exists(shard =>
-      old.isFree(shard) and whole == old.fill(shard, moved(shard)))
-    // A ROUTE entry changes. In the same step, a shard can start or end.
-    val routes = KEYS.keysIn().exists(key => {
-      val new = last.write(puts(routed(key)))
-      starts(new) or (entry.starts == Set() and whole == new)
+  // Whether the last step was a change that the group makes without a client: a shard
+  // arrives, or a ROUTE entry changes. A release, a split, or a merge is not here. It
+  // changes no content, and only aborts transactions. isAllowedStoreStep allows that.
+  def groupHasChangedItself: bool = {
+    // The entry that was committed in this step. Places in the log start with 0, so the
+    // old count is the place of this entry.
+    val entry = log.entries[committedCountBefore]
+    // A new shard gets the content that came for it, and no transaction used its keys.
+    def receivesShard(groupBefore) = entry.shardsRemoved == Set() and
+      entry.shardsAdded.exists(shard => and {
+        noTransactionUsesRange(groupBefore, shard),
+        asSimpleGroup ==
+          groupAfterReceivingShard(groupBefore, shard, contentFromOtherGroup(shard)),
+      })
+    // A ROUTE entry changes. In the same step, a shard can be added or removed, because
+    // the tree gets one more level or one less.
+    val changesRouteEntry = keysInRange(ALL_KEYS).exists(key => {
+      val afterRouteChange =
+        groupAfterOwnWrite(stateBefore, batchThatPuts(changedRouteEntry(key)))
+      or {
+        receivesShard(afterRouteChange),
+        entry.shardsAdded == Set() and asSimpleGroup == afterRouteChange,
+      }
     })
-    starts(last) or (LEVELS and routes)
-  })
-  // A transaction runs only while the group serves its shard. kalanjiyam.qnt needs this:
-  // once the group has given up a shard, nothing changes there.
-  val runsOnlyInItsShard = whole.running.keys().forall(id =>
-    log.committedOnes().shardsAfter().contains(whole.running.get(id).scope))
-  // The list has what the client has sent, and nothing else.
-  val writesAreAsSent = log.entries.indices().forall(i => {
-    val e = log.entries[i]
-    e.id == 0 or e.changes == sent.get(e.id).changes
-  })
-  // A new leader ends all transactions that have not sent their write. Safety does not
-  // need this. But a client must not wait for something that can never happen.
-  val newLeaderAborts = whole.running.keys().forall(id =>
-    log.entries.hasWrite(id) or transactions.get(id).term == log.term)
-  // Each change of the shards finds them as it expects. No two shards share a key, and a
-  // split or a merge keeps all keys. Nothing changes a key that is in no shard. So once
-  // the group has given up a shard, it no longer changes it.
-  val shardsFit = log.entries.indices().forall(i => {
-    val e = log.entries[i]
-    val before = log.entries.slice(0, i).shardsAfter()
-    and {
-      e.ends.subseteq(before),
-      before.exclude(e.ends).forall(old =>
-        e.starts.forall(new => old.keysIn().intersect(new.keysIn()) == Set())),
-      e.ends == Set() or e.starts == Set() or
-        e.ends.map(s => s.keysIn()).flatten() == e.starts.map(s => s.keysIn()).flatten(),
-      e.changes.removes.map(r => r.keysIn()).flatten().union(e.changes.puts.keys())
-        .subseteq(before.exclude(e.ends).union(e.starts).map(s => s.keysIn()).flatten()),
-    }
-  })
-  val safe = and {
-    actsLikeTheGroup, runsOnlyInItsShard, writesAreAsSent, newLeaderAborts, shardsFit
+    receivesShard(stateBefore) or (WITH_LEVEL_CHANGES and changesRouteEntry)
   }
 
-  // The group has all keys in one shard.
-  action start = all {
-    log' = startLog([{ id: 0, changes: puts(FIRST), ends: Set(), starts: Set(KEYS) }]),
-    transactions' = Map(),
-    last' = holding(FIRST),
-    lastCommitted' = 1,
-    sent' = Map(),
-    changed' = 0,
+  // ===== 5. THE PROMISES: true after every step =====
+
+  // Each step is one that the simple group can make: a step of a transaction, or a change
+  // that the group makes itself. So kalanjiyam.qnt can use group.qnt in place of this.
+  val everyStepIsAGroupStep = or {
+    isAllowedStoreStep(stateBefore, asSimpleGroup),
+    log.committedCount > committedCountBefore and groupHasChangedItself,
   }
-  action step = all {
-    last' = whole,
-    lastCommitted' = log.committed,
-    any {
-      all { clientsAct, changed' = changed },
-      all {
-        any { commits, all { log.term <= NEW_LEADERS, startLeader } },
-        sent' = sent,
-        changed' = changed,
+
+  // A transaction runs only while the group has its shard. kalanjiyam.qnt needs this:
+  // once the group has released a shard, no transaction changes it.
+  val transactionsRunOnlyInTheirShard = {
+    val committedShards = shardsAfterEntries(committedEntries(log))
+    asSimpleGroup.runningTransactions.keys().forall(id =>
+      committedShards.contains(
+        asSimpleGroup.runningTransactions.get(id).allowedRange))
+  }
+
+  // Each write in the log is the batch that its client has sent.
+  val logHasWritesAsSent = log.entries.indices().forall(i => {
+    val entry = log.entries[i]
+    entry.transactionId == NO_TRANSACTION or
+      entry.batch == requestsSent.get(entry.transactionId).batch
+  })
+
+  // A new leader aborts each older transaction whose write is not in the log: the client
+  // has not sent it, or it got lost. The data is right without this too. But a client
+  // must not wait for something that can never happen.
+  val newLeaderAbortsOldTransactions =
+    asSimpleGroup.runningTransactions.keys().forall(id => or {
+      logHasWriteOf(log.entries, id),
+      transactions.get(id).leaderTerm == log.leaderTerm,
+    })
+
+  // Each entry that changes the shards fits to the shards that the group has before it.
+  // So no two shards share a key, a split or a merge keeps all keys, and nothing is
+  // written to a key that is in no shard. So once the group has released a shard, it no
+  // longer changes it.
+  val shardsInLogFitTogether = log.entries.indices().forall(i => {
+    val entry = log.entries[i]
+    val shardsBefore = shardsAfterEntries(log.entries.slice(0, i))
+    val remainingShards = shardsBefore.exclude(entry.shardsRemoved)
+    def keysOf(shards) = shards.map(shard => keysInRange(shard)).flatten()
+    val writtenKeys =
+      keysOf(entry.batch.rangesToDelete).union(entry.batch.valuesToPut.keys())
+    and {
+      entry.shardsRemoved.subseteq(shardsBefore),
+      // A new shard shares no key with a shard that stays.
+      remainingShards.forall(shard => entry.shardsAdded.forall(newShard =>
+        keysInRange(shard).intersect(keysInRange(newShard)) == Set())),
+      // A split or a merge keeps all keys.
+      or {
+        entry.shardsRemoved == Set(),
+        entry.shardsAdded == Set(),
+        keysOf(entry.shardsRemoved) == keysOf(entry.shardsAdded),
       },
-      all { changed < CHANGES, shardsChange, sent' = sent, changed' = changed + 1 },
+      writtenKeys.subseteq(keysOf(remainingShards.union(entry.shardsAdded))),
+    }
+  })
+
+  val allPromisesHold = and {
+    everyStepIsAGroupStep,
+    transactionsRunOnlyInTheirShard,
+    logHasWritesAsSent,
+    newLeaderAbortsOldTransactions,
+    shardsInLogFitTogether,
+  }
+
+  // ===== 6. THE STEPS THAT THE CHECKER TRIES =====
+
+  // At the start, the group has all keys in one shard.
+  action start = {
+    val firstEntry = {
+      transactionId: NO_TRANSACTION, batch: batchThatPuts(FIRST_CONTENT),
+      shardsRemoved: Set(), shardsAdded: Set(ALL_KEYS),
+    }
+    all {
+      log' = newLog([firstEntry]),
+      transactions' = Map(),
+      stateBefore' = newStore(FIRST_CONTENT),
+      committedCountBefore' = 1,
+      requestsSent' = Map(),
+      shardChangesSoFar' = 0,
+    }
+  }
+
+  // Each step is one of these: a client does something, the log changes, or the group
+  // changes its shards.
+  action step = all {
+    stateBefore' = asSimpleGroup,
+    committedCountBefore' = log.committedCount,
+    any {
+      all {
+        someClientActs,
+        shardChangesSoFar' = shardChangesSoFar,
+      },
+      all {
+        logChanges,
+        requestsSent' = requestsSent,
+        shardChangesSoFar' = shardChangesSoFar,
+      },
+      all {
+        shardChangesSoFar < MAX_SHARD_CHANGES,
+        someShardChanges,
+        requestsSent' = requestsSent,
+        shardChangesSoFar' = shardChangesSoFar + 1,
+      },
     },
   }
-  action clientsAct = any {
+
+  action someClientActs = any {
     {
-      // It also tries numbers that are not new.
+      // This also tries ids that are not new, to show that the leader refuses them.
       nondet id = 1.to(transactions.keys().size() + 1).oneOf()
-      all { id <= CLIENTS, begins(id), sent' = sent }
+      all {
+        id <= CLIENT_COUNT,
+        clientBeginsTransaction(id),
+        requestsSent' = requestsSent,
+      }
     },
     {
       nondet id = transactions.keys().oneOf()
-      nondet request = KEYS.requests(VALUES.get(id)).oneOf()
+      nondet request = possibleRequests(ALL_KEYS, VALUE_OF_CLIENT.get(id)).oneOf()
       any {
-        all { asks(id, request), sent' = sent.put(id, request) },
-        all { endTransaction(id), sent' = sent },
+        all {
+          clientSendsWrite(id, request),
+          requestsSent' = requestsSent.put(id, request),
+        },
+        all { transactionEndsWithoutWrite(id), requestsSent' = requestsSent },
       }
     },
   }
-  action shardsChange = {
-    nondet begin = KEYS.keysIn().oneOf()
-    nondet end = KEYS.keysIn().map(k => k + 1).oneOf()
-    nondet key = KEYS.keysIn().oneOf()
-    val shard = { begin: begin, end: end }
-    all { begin < end, any {
-      giveUp(shard),
-      takeOver(shard, moved(shard)),
-      split(shard, key),
-      merge({ begin: begin, end: key }, { begin: key, end: end }),
-      all { LEVELS, levelsChange(shard, key) },
-    } }
+
+  action logChanges = any {
+    nextEntryCommits,
+    all { log.leaderTerm <= MAX_NEW_LEADERS, newLeaderStarts },
   }
-  // Any shard can stand for a higher one here, because the rules are the same for all.
-  action levelsChange(shard: Range, key: Key): bool =
-    if (shard.covers(key)) updateRoute(routed(key))
+
+  // It tries every range of keys as a shard. The actions refuse those that do not fit.
+  action someShardChanges = {
+    nondet begin = keysInRange(ALL_KEYS).oneOf()
+    nondet end = keysInRange(ALL_KEYS).map(key => key + 1).oneOf()
+    nondet middleKey = keysInRange(ALL_KEYS).oneOf()
+    val shard = { begin: begin, end: end }
+    all {
+      begin < end,
+      any {
+        groupReleasesShard(shard),
+        groupReceivesShard(shard, contentFromOtherGroup(shard)),
+        groupSplitsShard(shard, middleKey),
+        groupMergesShards(
+          { begin: begin, end: middleKey }, { begin: middleKey, end: end }),
+        all { WITH_LEVEL_CHANGES, someLevelChanges(shard, middleKey) },
+      },
+    }
+  }
+
+  // The ROUTE entry of this key changes. If the key is not in the shard, the tree also
+  // gets one more level or one less: the shard is added or removed, and the entry is in
+  // another one. Any shard can stand for a higher one here, because the rules are the
+  // same for all.
+  action someLevelChanges(shard: KeyRange, key: Key): bool =
+    if (rangeHasKey(shard, key)) groupUpdatesRouteEntries(changedRouteEntry(key))
     else any {
-      addLevel(shard, moved(shard), routed(key)),
-      removeLevel(shard, routed(key)),
+      groupAddsTreeLevel(shard, contentFromOtherGroup(shard), changedRouteEntry(key)),
+      groupRemovesTreeLevel(shard, changedRouteEntry(key)),
     }
 }
 
-// The proofs. Each one goes through every case for its numbers.
+// ===== 7. THE PROOFS: each one goes through every case for its sizes =====
 
 // 4 clients on 1 key, and 2 new leaders.
 module transaction_clients {
-  import transaction_promises(CLIENTS = 4, KEYS = { begin: 1, end: 2 },
-    NEW_LEADERS = 2, CHANGES = 0, LEVELS = false).*
+  import transaction_promises(CLIENT_COUNT = 4, ALL_KEYS = { begin: 1, end: 2 },
+    MAX_NEW_LEADERS = 2, MAX_SHARD_CHANGES = 0, WITH_LEVEL_CHANGES = false).*
 }
 
-// 4 clients on 1 key, 1 new leader, and the group can give up the shard.
+// 4 clients on 1 key, 1 new leader, and the group can release the shard.
 module transaction_give_up {
-  import transaction_promises(CLIENTS = 4, KEYS = { begin: 1, end: 2 },
-    NEW_LEADERS = 1, CHANGES = 1, LEVELS = false).*
+  import transaction_promises(CLIENT_COUNT = 4, ALL_KEYS = { begin: 1, end: 2 },
+    MAX_NEW_LEADERS = 1, MAX_SHARD_CHANGES = 1, WITH_LEVEL_CHANGES = false).*
 }
 
 // 3 clients on 1 key, and 1 new leader. The shard can go away and come back.
 module transaction_moves {
-  import transaction_promises(CLIENTS = 3, KEYS = { begin: 1, end: 2 },
-    NEW_LEADERS = 1, CHANGES = 2, LEVELS = false).*
+  import transaction_promises(CLIENT_COUNT = 3, ALL_KEYS = { begin: 1, end: 2 },
+    MAX_NEW_LEADERS = 1, MAX_SHARD_CHANGES = 2, WITH_LEVEL_CHANGES = false).*
 }
 
 // 2 clients on 1 key, 3 new leaders, and 3 changes of the shard.
 module transaction_leaders {
-  import transaction_promises(CLIENTS = 2, KEYS = { begin: 1, end: 2 },
-    NEW_LEADERS = 3, CHANGES = 3, LEVELS = false).*
+  import transaction_promises(CLIENT_COUNT = 2, ALL_KEYS = { begin: 1, end: 2 },
+    MAX_NEW_LEADERS = 3, MAX_SHARD_CHANGES = 3, WITH_LEVEL_CHANGES = false).*
 }
 
 // 2 clients on 2 keys, in one or two shards, 1 new leader, and 2 changes. These can also
 // be ROUTE entries that change, and levels that come and go.
 module transaction_splits {
-  import transaction_promises(CLIENTS = 2, KEYS = { begin: 1, end: 3 },
-    NEW_LEADERS = 1, CHANGES = 2, LEVELS = true).*
+  import transaction_promises(CLIENT_COUNT = 2, ALL_KEYS = { begin: 1, end: 3 },
+    MAX_NEW_LEADERS = 1, MAX_SHARD_CHANGES = 2, WITH_LEVEL_CHANGES = true).*
 }
 
 // The same with 1 client on 3 keys, and 3 changes.
 module transaction_levels {
-  import transaction_promises(CLIENTS = 1, KEYS = { begin: 1, end: 4 },
-    NEW_LEADERS = 1, CHANGES = 3, LEVELS = true).*
+  import transaction_promises(CLIENT_COUNT = 1, ALL_KEYS = { begin: 1, end: 4 },
+    MAX_NEW_LEADERS = 1, MAX_SHARD_CHANGES = 3, WITH_LEVEL_CHANGES = true).*
 }
 
 // 1 client on 3 keys, 1 new leader, and 4 changes of the shards.
 module transaction_shards {
-  import transaction_promises(CLIENTS = 1, KEYS = { begin: 1, end: 4 },
-    NEW_LEADERS = 1, CHANGES = 4, LEVELS = false).*
+  import transaction_promises(CLIENT_COUNT = 1, ALL_KEYS = { begin: 1, end: 4 },
+    MAX_NEW_LEADERS = 1, MAX_SHARD_CHANGES = 4, WITH_LEVEL_CHANGES = false).*
 }

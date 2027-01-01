@@ -1,238 +1,434 @@
-// Real model: groups send messages to move a shard. They act like moves.qnt.
-// messages_promises.qnt has the proof.
+// MESSAGES: how groups move a shard when they can only send messages.
 //
-// No group sees another one. It only gets messages, and each one can get lost, come late,
-// or come many times. A move goes like this:
+// Real model. messages_promises.qnt proves that it acts like the simple model in
+// moves.qnt.
 //
-//   old group          new group
-//   Offers  -------->              The old one can still say no.
-//           <--------  Agrees      From now on, the new one keeps its processes.
-//   Leaves  -------->              The old one has stopped to serve the shard. The new
-//                                  one copies it, and starts to serve it.
-//           <--------  IsRight     All ROUTE entries name the new one.
-//   LetsGo  -------->              The old one no longer keeps the shard.
+// THE STORY
 //
-// Lost messages do no harm, because the one that waits asks again. This is always the new
-// group. What it asks follows from its state, so it can repeat it at any time, also after
+// No group can look into another one. It only gets messages, and each message can get
+// lost, come late, or come many times. A shard moves like this:
+//
+//   old group                      new group
+//   OfferShard       -------->                       The old group can still say no.
+//                    <--------  AcceptOffer          From now on, the new group does not
+//                                                    change its members.
+//   ShardReleased    -------->                       The old group has stopped serving
+//                                                    the shard. The new group copies it,
+//                                                    and starts to serve it.
+//                    <--------  AllEntriesUpdated    All ROUTE entries name the new
+//                                                    group.
+//   OldCopyDeleted   -------->                       The move is over.
+//
+// Before AllEntriesUpdated, the new group must get its ROUTE entries updated. They are in
+// the shard above, which can be in any group:
+//
+//   new group                      group with the ROUTE entry
+//   UpdateRouteEntry -------->
+//                    <--------  RouteEntryUpdated    Once for each key of the shard.
+//
+// Lost messages do no harm, because the group that waits asks again. In a move, this is
+// always the new group. After a member change, it is the group that serves the shard.
+// What it asks follows from its state. So it can ask again at any time, also after it got
 // a new leader. The other side answers every time, also if it has done its part long ago.
+// Only OfferShard is not repeated. If it gets lost, no move starts, and the old group can
+// make a new offer.
 //
 // Old messages do no harm, because everything that can change has a number that only goes
-// up: the shard with each move, and the processes of a group with each change. Each group
-// also counts its offers and its agreements.
+// up. The shard has a version that goes up with each move. The members of a group have a
+// version that goes up when a process joins or leaves. Each group also counts its offers
+// and its answers.
 //
-// Each step here is one step of one group: transaction.qnt and raft.qnt show that a
-// group can do this. So before the leader tells another group anything, it asks a
-// majority if it still leads, and it tells only what is committed.
+// Each step here is one step of one group. transaction.qnt and raft.qnt show that a group
+// can do this. So before the leader tells another group anything, it asks a majority
+// whether it is still the leader, and it tells only what is committed.
 //
-// When a group answers a caller, it can use only what it knows itself. If it has agreed
-// to get the shard, but does not know yet if the old group has left it, then it first
-// asks again with Agrees. The answer says whether the caller must wait.
+// When a group answers a caller, it can use only what it knows itself. Suppose that it
+// has accepted an offer, but does not know yet whether the old group has released the
+// shard. Then it first sends AcceptOffer again. The answer says whether the caller must
+// wait.
 //
-// The model has one shard. With more of them, a group has one version, and all the rest
-// for each shard. Offers and Agrees then also say the shard. A split gives the number of
-// the shard to both parts, and a merge gives the higher one. If a level goes away, the
-// shard above gets a higher number than both had. A shard on a new level gets a higher
-// number than the shard above it. All of these end the offer. Then this file is true for
-// each key on each level: getsNumber is all that it sees of these changes.
+// TAKEN AS TRUE
 //
-// Taken as true here:
-//
-// - A message for a group finds it at some time, also if the group has changed its
-//   processes. So a process that has left must be able to say who is in the group now.
-// - The content and the entries of a shard stay as they are from Leaves on. So it makes
-//   no difference when the new group copies them. transaction_promises.qnt and
+// - A message for a group finds it at some time, also if its members have changed. So a
+//   process that has left must be able to say who is in the group now.
+// - The content and the entries inside a shard stay as they are from ShardReleased on. So
+//   it makes no difference when the new group copies them. transaction_promises.qnt and
 //   promises.qnt show this for the content.
-// - The group that has an entry can change too, because the shard above can move. It
+// - The group that has a ROUTE entry can change too, because the shard above can move. It
 //   takes its entries along. A group that no longer serves the shard above does not
-//   answer Names, and the next one does.
+//   answer UpdateRouteEntry, and the next one does.
+//
+// ONLY IN THE MODEL
+//
+// The model has one shard. With more shards, a group has one version of its members, and
+// all the rest once for each shard. OfferShard and AcceptOffer then also name the shard.
+// The version of a shard must then follow these rules:
+//
+// - After a split, both parts get the version of the shard.
+// - After a merge, the new shard gets the higher version of the two.
+// - If a level of the tree goes away, the shard above gets a higher version than both
+//   had.
+// - A shard on a new level gets a higher version than the shard above it.
+//
+// All four also end an open offer. So for each key on each level, nothing happens that
+// this file does not allow. If the version goes up, it is the step
+// shardGetsHigherVersion. If it stays the same, as after a split, the other group only
+// gets the reply OfferWithdrawn. That can happen here too.
 module messages {
-  type Message =
-      Offers({ from: int, to: int, offer: int })
-    | Agrees({ from: int, to: int, offer: int, agreement: int })
-    // The number that the shard has in the old group.
-    | Leaves({ from: int, to: int, agreement: int, number: int })
-    // The answer to Agrees if the old group has not left the shard for this agreement.
-    // It never will.
-    | Refuses({ to: int, agreement: int })
-    // A group asks for its present processes in the entries of the shard. The version
-    // says which processes these are.
-    | Names({ from: int, number: int, version: int })
-    // The answer: the entry of this key has them.
-    | IsNamed({ to: int, key: int, number: int, version: int })
-    | IsRight({ from: int, to: int, number: int })
-    | LetsGo({ to: int, number: int })
 
-  type Group = {
-    version: int,
-    // The number of the shard, or 0 if the group does not have it.
-    number: int,
-    // The new group and its agreement, if this group has left the shard. If not, NOBODY.
-    left: { to: int, agreement: int },
-    // The last group, or 0 once this one knows that the last one has let the shard go.
-    last: int,
-    // The keys whose entries name its present processes, as far as it knows.
-    named: Set[int],
-    // Its offer that still holds, or 0. It has at most one.
-    offer: int,
-    // Its agreement, until it gets the answer. If there is none, NOTHING_AGREED.
-    agreed: { to: int, offer: int, agreement: int },
-    // How many offers and agreements it has made.
-    count: int,
+  // ===== 1. WHAT THE DATA LOOKS LIKE =====
+
+  // Groups and keys are numbers here.
+
+  // What a ROUTE entry says: this group serves the shard.
+  type RouteEntry = {
+    group: int,
+    // The version of the shard when the group asked for this entry.
+    shardVersion: int,
+    // The version of the members stands for the processes that the entry names.
+    membersVersion: int,
   }
-  pure val NOBODY = { to: 0, agreement: 0 }
-  pure val NOTHING_AGREED = { to: 0, offer: 0, agreement: 0 }
+
+  type Message =
+      // Old group: do you want this shard?
+      OfferShard({ from: int, to: int, offerNumber: int })
+      // New group: yes.
+    | AcceptOffer({ from: int, to: int, offerNumber: int, answerNumber: int })
+      // Old group: I no longer serve the shard, so you can copy it. This was its version.
+    | ShardReleased({ from: int, to: int, answerNumber: int, shardVersion: int })
+      // Old group: do not wait for the shard after this AcceptOffer. I will not release
+      // it for this one, or that move is over long ago.
+    | OfferWithdrawn({ to: int, answerNumber: int })
+      // New group: put my present processes into the ROUTE entry.
+    | UpdateRouteEntry(RouteEntry)
+      // Group with the ROUTE entry: the entry of this key has them now.
+    | RouteEntryUpdated({ to: int, key: int, shardVersion: int, membersVersion: int })
+      // New group: all entries name me now, so you can delete your copy.
+    | AllEntriesUpdated({ from: int, to: int, shardVersion: int })
+      // Old group: I have deleted my copy.
+    | OldCopyDeleted({ to: int, shardVersion: int })
+
+  // What one group knows. It knows nothing else.
+  type Group = {
+    // Goes up when a process joins or leaves.
+    membersVersion: int,
+    // The version of the shard, or 0 if this group does not have its content.
+    shardVersion: int,
+    // The new group, and the number of its AcceptOffer, if this group has released the
+    // shard.
+    // If not, NOT_RELEASED.
+    releasedTo: { newGroup: int, answerNumber: int },
+    // The group that had the shard before. It is 0 once this group knows that the old
+    // copy is deleted.
+    previousGroup: int,
+    // The keys whose ROUTE entries name its present processes, as far as it knows.
+    keysWithUpdatedEntry: Set[int],
+    // The number of its offer that still holds, or 0. It has at most one.
+    openOffer: int,
+    // The offer that it has accepted, until the old group replies. If there is none,
+    // NO_ACCEPTED_OFFER.
+    acceptedOffer: { oldGroup: int, offerNumber: int, answerNumber: int },
+    // Gives each OfferShard and each new AcceptOffer of this group its own number.
+    offerCounter: int,
+  }
+  pure val NOT_RELEASED = { newGroup: 0, answerNumber: 0 }
+  pure val NO_ACCEPTED_OFFER = { oldGroup: 0, offerNumber: 0, answerNumber: 0 }
+
+  // ===== 2. THE STATE: everything that can change =====
 
   var groups: int -> Group
-  // The ROUTE entry of each key of the shard: the version of the processes of a group.
-  var entries: int -> { from: int, number: int, version: int }
-  // Every message that was sent, and did not get lost. It stays here after someone gets
-  // it, so it can come again.
-  var messages: Set[Message]
 
-  pure def servesIt(group: Group): bool = group.number != 0 and group.left == NOBODY
-  def isNamed(group: Group): bool = group.named == entries.keys()
-  // The last move is over, and all entries name its present processes.
-  def isSettled(group: Group): bool =
-    group.servesIt() and group.last == 0 and group.isNamed()
+  // The ROUTE entry of each key of the shard.
+  var routeEntries: int -> RouteEntry
 
-  // What a group in this state asks for, again and again until it gets the answer.
-  def asked(group: Group, id: int): Set[Message] = {
-    val agreed = group.agreed
-    if (agreed != NOTHING_AGREED) Set(Agrees(
-      { from: id, to: agreed.to, offer: agreed.offer, agreement: agreed.agreement }))
-    else if (not(group.servesIt())) Set()
-    else if (not(group.isNamed()))
-      Set(Names({ from: id, number: group.number, version: group.version }))
-    else if (group.last != 0)
-      Set(IsRight({ from: id, to: group.last, number: group.number }))
+  // Every message that was sent, and did not get lost. A message stays here after someone
+  // has received it. So it can come again.
+  var sentMessages: Set[Message]
+
+  // ===== 3. QUESTIONS ABOUT THE STATE: these change nothing =====
+
+  // The group has the content of the shard. It can be an old copy.
+  pure def hasShardContent(group: Group): bool = group.shardVersion != 0
+
+  pure def servesShard(group: Group): bool =
+    hasShardContent(group) and group.releasedTo == NOT_RELEASED
+
+  // As far as the group knows, the ROUTE entries of all keys name its present processes.
+  def allEntriesUpdated(group: Group): bool =
+    group.keysWithUpdatedEntry == routeEntries.keys()
+
+  // The last move of the shard is over, and all entries are right. So it can move again.
+  def canOfferShard(group: Group): bool = and {
+    servesShard(group),
+    group.previousGroup == 0,
+    allEntriesUpdated(group),
+  }
+
+  // What a group in this state asks for, again and again until it gets the answer. This
+  // is at most one message.
+  def requestsToRepeat(id: int, group: Group): Set[Message] = {
+    val accepted = group.acceptedOffer
+    if (accepted != NO_ACCEPTED_OFFER)
+      Set(AcceptOffer({ from: id, to: accepted.oldGroup,
+        offerNumber: accepted.offerNumber, answerNumber: accepted.answerNumber }))
+    else if (not(servesShard(group)))
+      Set()
+    else if (not(allEntriesUpdated(group)))
+      Set(UpdateRouteEntry({ group: id, shardVersion: group.shardVersion,
+        membersVersion: group.membersVersion }))
+    else if (group.previousGroup != 0)
+      Set(AllEntriesUpdated(
+        { from: id, to: group.previousGroup, shardVersion: group.shardVersion }))
     else Set()
   }
 
-  action does(id: int, new: Group, answers: Set[Message]): bool = all {
-    groups' = groups.set(id, new),
-    entries' = entries,
-    messages' = messages.union(answers).union(new.asked(id)),
+  // ===== 4. WHAT A GROUP DOES BY ITSELF: each action is one step =====
+
+  // WHO    any group. All actions below that change what a group knows use this one.
+  // WHAT   gets a new state, and sends these messages. It also sends what it must ask for
+  //        in its new state.
+  action groupActs(id: int, newState: Group, newMessages: Set[Message]): bool = all {
+    groups' = groups.set(id, newState),
+    routeEntries' = routeEntries,
+    sentMessages' =
+      sentMessages.union(newMessages).union(requestsToRepeat(id, newState)),
   }
 
-  // What a group does without a message.
+  // WHO    any group
+  // WHAT   sends its request again, because a message can get lost
+  // WHEN   always. If the group waits for no answer, nothing changes.
+  action groupRepeatsRequest(id: int): bool = groupActs(id, groups.get(id), Set())
 
-  action asksAgain(id: int): bool = does(id, groups.get(id), Set())
-  // Its last offer no longer holds then.
-  action offersTo(id: int, new: int): bool = {
+  // WHO    the group that serves the shard
+  // WHAT   offers the shard to another group. Its last offer no longer holds then.
+  // WHEN   the last move is over, and all entries are right
+  action groupOffersShard(id: int, newGroup: int): bool = {
     val group = groups.get(id)
-    val offer = group.count + 1
+    val offerNumber = group.offerCounter + 1
     all {
-      group.isSettled() and new != id,
-      does(id, { ...group, offer: offer, count: offer },
-        Set(Offers({ from: id, to: new, offer: offer }))),
-    }
-  }
-  // A process joins or leaves. joining.qnt has the messages for this.
-  action changesProcesses(id: int): bool = {
-    val group = groups.get(id)
-    all {
-      group.agreed == NOTHING_AGREED and (group.number == 0 or group.isSettled()),
-      does(id, { ...group, version: group.version + 1, named: Set() }, Set()),
-    }
-  }
-  // The shard merges with one that has a higher number, or something else happens to it
-  // inside of its group. The entries do not change, so the ones that are right stay so.
-  action getsNumber(id: int, number: int): bool = {
-    val group = groups.get(id)
-    all {
-      group.servesIt() and group.last == 0 and group.number < number,
-      does(id, { ...group, number: number, offer: 0 }, Set()),
+      canOfferShard(group),
+      newGroup != id,
+      groupActs(id, { ...group, openOffer: offerNumber, offerCounter: offerNumber },
+        Set(OfferShard({ from: id, to: newGroup, offerNumber: offerNumber }))),
     }
   }
 
-  // What the receiver of a message does. Each message can come at any time, and again.
-  action gets(message: Message): bool = match message {
-    | Offers(m) => {
-        val group = groups.get(m.to)
-        val agreement = group.count + 1
-        all {
-          // A group that still has the shard gets only old offers, so it ignores them.
-          group.number == 0 and group.agreed == NOTHING_AGREED,
-          does(m.to, { ...group, count: agreement,
-            agreed: { to: m.from, offer: m.offer, agreement: agreement } }, Set()),
-        }
-      }
-    | Agrees(m) => {
-        val group = groups.get(m.to)
-        val holds = group.offer == m.offer
-        val leaves = Leaves(
-          { from: m.to, to: m.from, agreement: m.agreement, number: group.number })
-        val refuses = Refuses({ to: m.from, agreement: m.agreement })
-        any {
-          // All entries must name its present processes. If not, a late message could
-          // still change them while the shard is on its way.
-          all {
-            holds and group.isSettled(),
-            does(m.to, { ...group,
-              left: { to: m.from, agreement: m.agreement }, offer: 0 }, Set(leaves)),
-          },
-          // The group no longer wants to, or it cannot. From now on, the offer no longer
-          // holds. So it cannot leave for this agreement later.
-          all { holds, does(m.to, { ...group, offer: 0 }, Set(refuses)) },
-          all { not(holds), does(m.to, group,
-            if (group.left == { to: m.from, agreement: m.agreement }) Set(leaves)
-            else Set(refuses)) },
-        }
-      }
-    | Leaves(m) => {
-        val group = groups.get(m.to)
-        all {
-          group.agreed.agreement == m.agreement,
-          does(m.to, { ...group, number: m.number + 1, last: m.from, named: Set(),
-            agreed: NOTHING_AGREED }, Set()),
-        }
-      }
-    | Refuses(m) => {
-        val group = groups.get(m.to)
-        all {
-          group.agreed.agreement == m.agreement,
-          does(m.to, { ...group, agreed: NOTHING_AGREED }, Set()),
-        }
-      }
-    // This one goes to the group that has the entry of this key.
-    | Names(m) => {
-        nondet key = entries.keys().oneOf()
-        val old = entries.get(key)
-        all {
-          old == m or old.number < m.number or
-            (old.number == m.number and old.version < m.version),
-          entries' = entries.set(key, m),
-          groups' = groups,
-          messages' = messages.union(Set(IsNamed(
-            { to: m.from, key: key, number: m.number, version: m.version }))),
-        }
-      }
-    | IsNamed(m) => {
-        val group = groups.get(m.to)
-        all {
-          group.number == m.number and group.version == m.version,
-          does(m.to, { ...group, named: group.named.union(Set(m.key)) }, Set()),
-        }
-      }
-    // If the group has let the shard go before, it only answers again.
-    | IsRight(m) => {
-        val group = groups.get(m.to)
-        all {
-          group.number < m.number,
-          does(m.to, { ...group, number: 0, left: NOBODY, named: Set() },
-            Set(LetsGo({ to: m.from, number: m.number }))),
-        }
-      }
-    | LetsGo(m) => {
-        val group = groups.get(m.to)
-        all { group.number == m.number, does(m.to, { ...group, last: 0 }, Set()) }
-      }
+  // WHO    any group
+  // WHAT   a process joins or leaves. joining.qnt has the messages for this. The entries
+  //        of its shard name the old processes now, so it must update them again.
+  // WHEN   the group takes part in no move, and all entries that lead to its shard are
+  //        right
+  action groupChangesMembers(id: int): bool = {
+    val group = groups.get(id)
+    val waitsForNoShard = group.acceptedOffer == NO_ACCEPTED_OFFER
+    val shardIsSettled = not(hasShardContent(group)) or canOfferShard(group)
+    val withNewMembers = { ...group, membersVersion: group.membersVersion + 1,
+      keysWithUpdatedEntry: Set() }
+    all {
+      waitsForNoShard and shardIsSettled,
+      groupActs(id, withNewMembers, Set()),
+    }
   }
-  // Nobody gets it, unless someone sends it again.
-  action loses(message: Message): bool = all {
-    messages.contains(message),
-    messages' = messages.exclude(Set(message)),
+
+  // WHO    the group that serves the shard
+  // WHAT   gives the shard a higher version, and its open offer no longer holds. This
+  //        stands for a merge with a shard that has a higher version, or for another
+  //        change of the shard inside of its group.
+  // WHEN   the last move is over
+  // NOTE   The ROUTE entries do not change. So the ones that are right stay right.
+  action shardGetsHigherVersion(id: int, newVersion: int): bool = {
+    val group = groups.get(id)
+    all {
+      servesShard(group),
+      group.previousGroup == 0,
+      group.shardVersion < newVersion,
+      groupActs(id, { ...group, shardVersion: newVersion, openOffer: 0 }, Set()),
+    }
+  }
+
+  // ===== 5. WHAT A GROUP DOES WITH A MESSAGE: each action is one step =====
+
+  // A message can come at any time, and more than once. So each action first checks
+  // whether the message is still of use.
+
+  // WHO    the new group gets OfferShard
+  // WHAT   accepts the offer. It sends AcceptOffer until the old group replies.
+  // WHEN   it does not have the shard, and has accepted no other offer
+  // NOTE   A group that still has the shard can only get old offers. So it ignores them.
+  //        Set() means no extra message: groupActs adds the AcceptOffer by itself.
+  action newGroupReceivesOffer(
+    message: { from: int, to: int, offerNumber: int }
+  ): bool = {
+    val newGroup = groups.get(message.to)
+    val answerNumber = newGroup.offerCounter + 1
+    val accepted = { oldGroup: message.from, offerNumber: message.offerNumber,
+      answerNumber: answerNumber }
+    all {
+      not(hasShardContent(newGroup)),
+      newGroup.acceptedOffer == NO_ACCEPTED_OFFER,
+      groupActs(message.to,
+        { ...newGroup, acceptedOffer: accepted, offerCounter: answerNumber }, Set()),
+    }
+  }
+
+  // WHO    the old group gets AcceptOffer
+  // WHAT   one of three things:
+  //        - It releases the shard, and says so.
+  //        - It withdraws the offer, because it no longer wants to move the shard, or
+  //          cannot. From now on, the offer no longer holds. So the group cannot release
+  //          the shard for this AcceptOffer later.
+  //        - If the offer no longer holds, it replies again. It says ShardReleased while
+  //          it still has the copy that it has released for this AcceptOffer. If not, it
+  //          says OfferWithdrawn. After a finished move this does no harm, because the
+  //          new group no longer waits for this reply.
+  // WHEN   always. But to release the shard, all entries must be right. If not, a late
+  //        message could still change them while the shard is on its way.
+  action oldGroupReceivesAcceptance(
+    message: { from: int, to: int, offerNumber: int, answerNumber: int }
+  ): bool = {
+    val oldGroup = groups.get(message.to)
+    val receiver = { newGroup: message.from, answerNumber: message.answerNumber }
+    val offerStillHolds = oldGroup.openOffer == message.offerNumber
+    val wasReleasedForThis = oldGroup.releasedTo == receiver
+    val released = ShardReleased({ from: message.to, to: message.from,
+      answerNumber: message.answerNumber, shardVersion: oldGroup.shardVersion })
+    val withdrawn =
+      OfferWithdrawn({ to: message.from, answerNumber: message.answerNumber })
+    any {
+      all {
+        offerStillHolds,
+        canOfferShard(oldGroup),
+        groupActs(message.to, { ...oldGroup, releasedTo: receiver, openOffer: 0 },
+          Set(released)),
+      },
+      all {
+        offerStillHolds,
+        groupActs(message.to, { ...oldGroup, openOffer: 0 }, Set(withdrawn)),
+      },
+      all {
+        not(offerStillHolds),
+        groupActs(message.to, oldGroup,
+          if (wasReleasedForThis) Set(released) else Set(withdrawn)),
+      },
+    }
+  }
+
+  // WHO    the new group gets ShardReleased
+  // WHAT   copies the shard, and starts to serve it. The shard gets a higher version. No
+  //        ROUTE entry names the new group yet.
+  // WHEN   it still waits for the reply to its AcceptOffer with this number
+  action newGroupReceivesShard(
+    message: { from: int, to: int, answerNumber: int, shardVersion: int }
+  ): bool = {
+    val newGroup = groups.get(message.to)
+    val waitsForThis = newGroup.acceptedOffer.answerNumber == message.answerNumber
+    val withShard = {
+      ...newGroup,
+      shardVersion: message.shardVersion + 1,
+      previousGroup: message.from,
+      keysWithUpdatedEntry: Set(),
+      acceptedOffer: NO_ACCEPTED_OFFER,
+    }
+    all { waitsForThis, groupActs(message.to, withShard, Set()) }
+  }
+
+  // WHO    the new group gets OfferWithdrawn
+  // WHAT   no longer waits for the shard
+  // WHEN   it still waits for the reply to its AcceptOffer with this number
+  action newGroupReceivesWithdrawal(message: { to: int, answerNumber: int }): bool = {
+    val newGroup = groups.get(message.to)
+    val waitsForThis = newGroup.acceptedOffer.answerNumber == message.answerNumber
+    val withoutOffer = { ...newGroup, acceptedOffer: NO_ACCEPTED_OFFER }
+    all { waitsForThis, groupActs(message.to, withoutOffer, Set()) }
+  }
+
+  // WHO    the group that has the ROUTE entry of a key gets UpdateRouteEntry
+  // WHAT   puts the new entry in place of the old one, and answers
+  // WHEN   the new entry is newer than the old one. If it is the same, the group only
+  //        answers again, because its first answer can be lost.
+  // NOTE   The message is for all keys of the shard. Each time it arrives, the entry of
+  //        one key is updated. The model does not say which group has this entry.
+  action routeEntryIsUpdated(newEntry: RouteEntry): bool = {
+    nondet key = routeEntries.keys().oneOf()
+    val oldEntry = routeEntries.get(key)
+    val isTheSame = oldEntry == newEntry
+    val shardIsNewer = oldEntry.shardVersion < newEntry.shardVersion
+    val membersAreNewer = oldEntry.shardVersion == newEntry.shardVersion and
+      oldEntry.membersVersion < newEntry.membersVersion
+    val answer = RouteEntryUpdated({ to: newEntry.group, key: key,
+      shardVersion: newEntry.shardVersion, membersVersion: newEntry.membersVersion })
+    all {
+      isTheSame or shardIsNewer or membersAreNewer,
+      routeEntries' = routeEntries.set(key, newEntry),
+      groups' = groups,
+      sentMessages' = sentMessages.union(Set(answer)),
+    }
+  }
+
+  // WHO    the group that serves the shard gets RouteEntryUpdated
+  // WHAT   remembers that the entry of this key is right
+  // WHEN   the answer is about the present version of the shard and of its members
+  action newGroupReceivesEntryUpdated(
+    message: { to: int, key: int, shardVersion: int, membersVersion: int }
+  ): bool = {
+    val newGroup = groups.get(message.to)
+    val updatedKeys = newGroup.keysWithUpdatedEntry.union(Set(message.key))
+    all {
+      newGroup.shardVersion == message.shardVersion,
+      newGroup.membersVersion == message.membersVersion,
+      groupActs(message.to, { ...newGroup, keysWithUpdatedEntry: updatedKeys }, Set()),
+    }
+  }
+
+  // WHO    the old group gets AllEntriesUpdated
+  // WHAT   deletes its copy, and says so. If it has deleted the copy before, it only
+  //        answers again.
+  // WHEN   its own version of the shard is older than the one in the message. It is 0 if
+  //        the group has deleted its copy before.
+  action oldGroupDeletesCopy(
+    message: { from: int, to: int, shardVersion: int }
+  ): bool = {
+    val oldGroup = groups.get(message.to)
+    val withoutShard = { ...oldGroup, shardVersion: 0, releasedTo: NOT_RELEASED,
+      keysWithUpdatedEntry: Set() }
+    all {
+      oldGroup.shardVersion < message.shardVersion,
+      groupActs(message.to, withoutShard, Set(OldCopyDeleted(
+        { to: message.from, shardVersion: message.shardVersion }))),
+    }
+  }
+
+  // WHO    the new group gets OldCopyDeleted
+  // WHAT   knows now that the move is over
+  // WHEN   the answer is about the present version of the shard
+  action newGroupReceivesCopyDeleted(message: { to: int, shardVersion: int }): bool = {
+    val newGroup = groups.get(message.to)
+    val isForThisMove = newGroup.shardVersion == message.shardVersion
+    all {
+      isForThisMove,
+      groupActs(message.to, { ...newGroup, previousGroup: 0 }, Set()),
+    }
+  }
+
+  // ===== 6. THE NETWORK =====
+
+  // A message arrives. Here m is what is in the message.
+  action receiveMessage(message: Message): bool = match message {
+    | OfferShard(m) => newGroupReceivesOffer(m)
+    | AcceptOffer(m) => oldGroupReceivesAcceptance(m)
+    | ShardReleased(m) => newGroupReceivesShard(m)
+    | OfferWithdrawn(m) => newGroupReceivesWithdrawal(m)
+    | UpdateRouteEntry(m) => routeEntryIsUpdated(m)
+    | RouteEntryUpdated(m) => newGroupReceivesEntryUpdated(m)
+    | AllEntriesUpdated(m) => oldGroupDeletesCopy(m)
+    | OldCopyDeleted(m) => newGroupReceivesCopyDeleted(m)
+  }
+
+  // A message gets lost. Nobody receives it, unless someone sends it again.
+  action networkLosesMessage(message: Message): bool = all {
+    sentMessages.contains(message),
+    sentMessages' = sentMessages.exclude(Set(message)),
     groups' = groups,
-    entries' = entries,
+    routeEntries' = routeEntries,
   }
 }
