@@ -34,7 +34,6 @@
     { "name": "default", "configurePreset": "default" },
     { "name": "address", "configurePreset": "address" },
     { "name": "thread", "configurePreset": "thread" },
-    { "name": "model", "configurePreset": "model" },
     { "name": "check", "configurePreset": "default", "targets": ["tidy", "check-format"] },
     { "name": "format", "configurePreset": "default", "targets": ["format"] }
   ],
@@ -79,7 +78,6 @@
       "name": "model",
       "steps": [
         { "type": "configure", "name": "model" },
-        { "type": "build", "name": "model" },
         { "type": "test", "name": "model" }
       ]
     }

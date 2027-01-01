@@ -30,10 +30,8 @@ jobs:
       - name: Install the tools
         run: scripts/install_dev_tools.sh
 
-      - name: Install Quint
-        run: |
-          cmake --preset model
-          cmake --build --preset model
+      - name: Configure the checks
+        run: cmake --preset model
 
       # One check at a time, because each can take 8 of the 16 GB of memory.
       - name: Check the model

@@ -1,9 +1,6 @@
 # CMake build directories
 /build*/
 
-# Quint, installed by the model workflow
-node_modules/
-
 # Temporary files
 tmp/
 

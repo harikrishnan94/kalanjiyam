@@ -1,16 +1,3 @@
-find_program(NPM npm REQUIRED)
-
-# Quint, in the version that package-lock.json names.
-set(quint_installed ${CMAKE_CURRENT_SOURCE_DIR}/node_modules/.package-lock.json)
-add_custom_command(
-  OUTPUT ${quint_installed}
-  COMMAND ${NPM} ci --no-audit --no-fund
-  DEPENDS package.json package-lock.json
-  WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}
-  VERBATIM
-)
-add_custom_target(quint ALL DEPENDS ${quint_installed})
-
 function(add_quint_test name)
   add_test(
     NAME ${name}

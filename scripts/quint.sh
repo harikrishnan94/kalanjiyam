@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
-# Runs the Quint that the model workflow installed, with Java 21.
+# Runs the Quint that install_dev_tools.sh installed, with Java 21.
 set -euo pipefail
 
 root="$(cd "$(dirname "$0")/.." && pwd)"
-quint="${root}/model/node_modules/.bin/quint"
+quint="$(brew --prefix)/bin/quint"
 if [[ ! -x "${quint}" ]]; then
-  echo "Quint is not installed. Run: cmake --workflow model" >&2
+  echo "Quint is not installed. Run: scripts/install_dev_tools.sh" >&2
   exit 1
 fi
 
