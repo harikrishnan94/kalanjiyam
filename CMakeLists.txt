@@ -1,4 +1,14 @@
 cmake_minimum_required(VERSION 4.5)
+
+# The model needs no C++ compiler, so it is a project of its own.
+option(MODEL "Check the Quint model instead of building the code" OFF)
+if(MODEL)
+  project(kalanjiyam_model LANGUAGES NONE)
+  enable_testing()
+  add_subdirectory(model)
+  return()
+endif()
+
 project(kalanjiyam VERSION 0.1.0 LANGUAGES CXX)
 
 # The lifetime checks change with every Clang release, so exactly one major

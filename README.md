@@ -1,48 +1,44 @@
-# kalanjiyam
+# kalanjiyam (களஞ்சியம்)
 
-`kalanjiyam` is a distributed, ACID-compliant key-value store.
-`Pezhai` is its single-node storage engine.
+`kalanjiyam` is a distributed, ACID-compliant key-value store: S3 with transactions and
+ordered scans, on disks that it manages itself. Build a row store, a column store, or an
+object store on top. `Pezhai` (பேழை) is the storage engine on each node.
 
-## Build and test
+## Version 1
 
-Kalanjiyam is written in C++26 with modules. It builds only with Clang 23 and its
-libc++. You also need CMake 4.5 or newer and Ninja.
+- **Cluster:** Shards split, merge, and move on their own. Nodes can be added, emptied,
+  and removed.
+- **Copies:** Raft keeps 1, 3, or 5, set per cluster. With 3 or 5, commits survive losing
+  a node, or a zone that holds fewer than half of a shard's copies. Checksums find
+  damaged data, and another copy repairs it.
+- **Clients:** Thin Go and C++ libraries. Servers coordinate the transactions.
+- **Protocol:** One public RPC protocol for clients and nodes. It is not gRPC.
+- **Priority:** Small, fast transactions. Large values use separate connections, so they
+  do not hold these up.
+- **Threads:** Kalanjiyam owns every thread. No library may start one or run an event
+  loop.
+- **Not included:** SQL, S3 API, multi-region clusters, backup and restore, erasure
+  coding, change feed, encryption, logins, scaling to zero, provisioning hardware.
 
-- macOS: `brew install llvm cmake ninja`
-- Linux: install LLVM 23 from [apt.llvm.org](https://apt.llvm.org), including
-  libc++, lld, clang-tidy, clang-format, and clang-tools.
+## Develop
 
-Build, run the tests, and check the code with clang-tidy and clang-format:
+Install [Homebrew](https://brew.sh) on macOS or Linux, then run
+`scripts/install_dev_tools.sh`.
 
-```sh
-cmake --workflow default
-```
+| Command | What it does |
+| --- | --- |
+| `cmake --workflow default` | Build, test, and lint |
+| `cmake --workflow address` | Test with the address sanitizer |
+| `cmake --workflow thread` | Test with the thread sanitizer |
+| `cmake --workflow model` | Run the proofs of the model |
+| `cmake --build --preset format` | Format the code |
 
-Run the tests with the sanitizers. The address and thread sanitizers cannot
-share a build:
-
-```sh
-cmake --workflow address
-cmake --workflow thread
-```
-
-Format the code:
-
-```sh
-cmake --build --preset format
-```
-
-Editors that use clangd need the clangd from LLVM 23. It follows imports after the
-first build.
+The code is C++26 with modules, and builds only with Clang 23 and its libc++. Use the
+clangd from LLVM 23 in your editor.
 
 ## Layout
 
-- `CMakePresets.json`: the builds and workflows above.
-- `toolchain.cmake`: where to find LLVM 23 on each system.
-- `.agents/skills`: rules for coding agents. `write-cpp` is the C++ guide.
-
-## Contributing
-
-Use ASCII throughout the repository. Use transliterated Tamil for database
-components (for example, `Pezhai` in prose and `pezhai` in C++). Use clear
-English for supporting files, tests, docs, and commit messages.
+- [`model`](model/README.md): what the store promises, with proofs, and what it takes as
+  true, in [Quint](https://quint.sh). Its README explains how to read it.
+- `scripts`: tools for development and CI.
+- [`AGENTS.md`](AGENTS.md): the rules for code, names, and docs.

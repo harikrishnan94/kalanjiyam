@@ -18,8 +18,8 @@ jobs:
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - name: Install the toolchain
-        run: brew install llvm cmake ninja
+      - name: Install the tools
+        run: scripts/install_dev_tools.sh
 
       - name: Build, test, and check
         run: cmake --workflow default

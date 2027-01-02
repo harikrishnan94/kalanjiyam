@@ -12,6 +12,8 @@ This includes small fixes, tests, scripts, and code written in chat.
 
 - Use [write-cpp](.agents/skills/write-cpp/SKILL.md) for all C++. It has the
   rules for modules, lifetime annotations, GSL, coroutines, threads, and C++26.
+- Use [write-model](.agents/skills/write-model/SKILL.md) for all Quint models. It
+  says which models and proofs each component needs.
 - Use [reduce-complexity](.agents/skills/reduce-complexity/SKILL.md) to choose
   the simplest approach that meets the requirements, then check it again
   before handing off.
@@ -26,7 +28,8 @@ change. A request to review code does not authorize edits.
 
 ## Naming
 
-- Write repository text in ASCII, including code, comments, and docs.
+- Write repository text in ASCII, including code, comments, and docs. The one
+  exception is the README, which can show a name's Tamil spelling beside it.
 - Use transliterated Tamil for database components, modules, and subsystems.
   Write `Pezhai` in prose and `pezhai` in C++, as in `namespace pezhai`.
 - Use English for tests, docs, supporting files, and commit messages unless
@@ -56,6 +59,19 @@ change. A request to review code does not authorize edits.
   recovered. Add benchmarks once there is behavior to measure.
 - Explain why a new component is needed. Agree on the design before
   implementing replication, consensus, or other distributed behavior.
+
+## Model
+
+- The Quint model in `model/` is the source of truth for the contract and the spec
+  of Kalanjiyam. Read it before you change behavior that it describes.
+- It must never go out of date with the source. Change the model and the code
+  together, in the same pull request.
+- Every component has a simple model, which is only the contract with its callers.
+  It also has a real model with proofs of its promises, and a proof that the real
+  model keeps the contract. Larger models use the simple model in place of the
+  real one. [write-model](.agents/skills/write-model/SKILL.md) has the rules.
+- Run the `model` workflow in the [README](README.md) before handing off a change to
+  either of them.
 
 ## Docs
 
