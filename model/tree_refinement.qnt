@@ -126,6 +126,7 @@ module tree_refinement {
   // each step of the tree is the call of the contract that the table got, or none.
   val everyStepIsAnOwnersStep = treeAsOwners == simpleOwners
 
+  // Core promises a1 and b10:
   // What a caller gets back. It can ask any group for any shard, because any cache can
   // lead there. The group must answer what moves.qnt says, see answerToCaller. For a leaf
   // shard, the answer must also be the one of FIND in owners.qnt.

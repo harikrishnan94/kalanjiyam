@@ -135,7 +135,7 @@ add_broken_rule(
   route.shard_moves_again_too_early route.qnt
   [[canChangeShard(shard) and not(isRootShard(shard))]]
   [[not(isRootShard(shard))]]
-  tree_shards callersWaitOnlyIfNoGroupServes
+  tree_shards everyShardHasOneGroup
 )
 add_broken_rule(
   route.two_groups_merge_their_shards route.qnt
@@ -281,6 +281,12 @@ add_broken_rule(
   tree_shards everyCallerCanFindItsKey
 )
 add_broken_rule(
+  route.caller_gives_up_after_a_wrong_group search.qnt
+  [[if (oneSurelyAnswers) afterAnswer else afterAnswer.union(afterWrongGroup)]]
+  [[afterAnswer]]
+  tree_shards everyCallerCanFindItsKey
+)
+add_broken_rule(
   route.caller_must_ask_every_process search.qnt
   [[2 * members.exclude(askedProcesses).size() <= members.size()]]
   [[members.subseteq(askedProcesses)]]
@@ -292,20 +298,20 @@ add_broken_rule(
   raft.half_is_enough raft.qnt
   [[2 * processes.size() > group.keys().size()]]
   [[2 * processes.size() >= group.keys().size()]]
-  raft_four exactlyOneRealLeader
+  raft_four looksLikeSimpleLog
 )
 add_broken_rule(
   raft.entries_of_older_leaders_count raft.qnt
   [[group.get(p).term == group.get(leader).term,]]
   ""
-  raft_four durableEntriesNeverChange
+  raft_four looksLikeSimpleLog
 )
 add_broken_rule(
   raft.leader_misses_entries raft.qnt
   [[voterTerm == candidateTerm and
         replicas.get(voter).log.length() <= replicas.get(candidate).log.length(),]]
   [[voterTerm == candidateTerm,]]
-  raft_four durableEntriesNeverChange
+  raft_four looksLikeSimpleLog
 )
 add_broken_rule(
   raft.leader_needs_every_vote raft.qnt
@@ -317,13 +323,13 @@ add_broken_rule(
   raft.leader_asks_nobody raft.qnt
   [[majoritiesWith(process).map(majority =>]]
   [[Set(Set(process)).map(majority =>]]
-  raft_four exactlyOneRealLeader
+  raft_four looksLikeSimpleLog
 )
 add_broken_rule(
   raft.two_leaders_have_the_same_term raft.qnt
   [[term: old.term + 1 }]]
   [[term: old.term }]]
-  raft_four exactlyOneRealLeader
+  raft_four looksLikeSimpleLog
 )
 add_broken_rule(
   raft.any_process_adds_entries raft.qnt
@@ -336,31 +342,25 @@ add_broken_rule(
   raft.late_message_removes_entries raft.qnt
   [[old.term == source.term and old.log.length() < count]]
   [[old.term == source.term]]
-  raft_four durableEntriesNeverChange
+  raft_four looksLikeSimpleLog
 )
 add_broken_rule(
   raft.old_leader_changes_a_replica raft.qnt
   [[leaderIsNewer or getsMoreEntries,]]
   ""
-  raft_four exactlyOneRealLeader
+  raft_four looksLikeSimpleLog
 )
 add_broken_rule(
   raft.process_leaves_before_entries_are_safe raft.qnt
   [[majorityHasEntries(newGroup, leader, durableCount(leader)),]]
   ""
-  raft_joins durableEntriesNeverChange
+  raft_joins looksLikeSimpleLog
 )
 add_broken_rule(
   raft.member_change_overtakes_entries raft.qnt
   [[majorityHasEntries(newGroup, leader, memberChangePosition),]]
   ""
-  raft_joins memberChangeWaitsForEarlierEntries
-)
-add_broken_rule(
-  raft.one_member_change_is_for_many_processes raft.qnt
-  [[memberChangePosition' = NO_MEMBER_CHANGE,]]
-  [[memberChangePosition' = memberChangePosition,]]
-  raft_joins memberChangeWaitsForEarlierEntries
+  raft_joins membersStayDuringShardMove
 )
 
 add_broken_rule(
@@ -375,7 +375,7 @@ add_broken_rule(
   [[memberChangePosition != NO_MEMBER_CHANGE,
     isRealLeader(leader),]]
   [[memberChangePosition != NO_MEMBER_CHANGE,]]
-  raft_joins exactlyOneRealLeader
+  raft_joins looksLikeSimpleLog
 )
 add_broken_rule(
   raft.members_change_during_a_shard_move raft.qnt
@@ -405,13 +405,13 @@ add_broken_rule(
   raft.entry_is_visible_before_it_is_durable raft.qnt
   [[visibleCount < durableCount(leader),]]
   [[visibleCount < replicas.get(leader).log.length(),]]
-  raft_four visibleEntriesAreDurable
+  raft_four looksLikeSimpleLog
 )
 add_broken_rule(
   raft.new_leader_hides_visible_entries raft.qnt
   [[visibleCount' = old.log.length(),]]
   [[visibleCount' = 0,]]
-  raft_four visibleEntriesAreDurable
+  raft_four looksLikeSimpleLog
 )
 add_broken_rule(
   raft.step_loses_durable_entries log.qnt
@@ -1075,6 +1075,13 @@ add_broken_rule(
   joining_groups processIsInAtMostOneGroup
 )
 add_broken_rule(
+  joining.process_changes_its_answer joining.qnt
+  [[val isFree = process.acceptedInvitation == NO_ACCEPTED_INVITATION]]
+  [[val isFree = process.acceptedInvitation == NO_ACCEPTED_INVITATION or
+      process.acceptedInvitation.group == message.from]]
+  joining_again processIsInAtMostOneGroup
+)
+add_broken_rule(
   joining.invitation_holds_after_it_is_withdrawn joining.qnt
   [[groupActs(message.to, { ...group, openInvitation: 0 }, Set(release)),]]
   [[groupActs(message.to, group, Set(release)),]]
@@ -1084,13 +1091,13 @@ add_broken_rule(
   joining.group_releases_its_own_process joining.qnt
   [[not(invitationStillHolds) and not(isMember),]]
   [[not(invitationStillHolds),]]
-  joining_groups membersKnowTheirGroup
+  joining_groups processIsInAtMostOneGroup
 )
 add_broken_rule(
   joining.old_message_frees_a_process joining.qnt
   [[isForThisAnswer,]]
   [[process.acceptedInvitation != NO_ACCEPTED_INVITATION,]]
-  joining_groups membersKnowTheirGroup
+  joining_groups processIsInAtMostOneGroup
 )
 add_broken_rule(
   joining.process_answers_only_once joining.qnt
@@ -1243,7 +1250,7 @@ add_broken_rule(
   kalanjiyam.merge_skips_a_shard owners.qnt
   [[first.end == second.begin]]
   [[first.end <= second.begin]]
-  promises_merges everyKeyIsInExactlyOneShard
+  promises_merges looksLikeOneStore
 )
 add_broken_rule(
   kalanjiyam.step_moves_a_shard_on_its_way owners.qnt

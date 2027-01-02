@@ -2,18 +2,22 @@
 //
 // Proof for transaction.qnt. These seven are all that this file proves:
 //
-//   a) A committed write never gets lost.          committedWritesNeverGetLost
-//   b) A write that is not committed is            uncommittedWritesAreInvisible
-//      invisible to all others.
-//   c) Each transaction that begins sees all       newTransactionsSeeCommittedWrites
-//      committed writes.
-//   d) A write is durable, then visible, and       durableThenVisibleThenAnswered
-//      only then the client gets the answer.
-//   e) A durable write survives if the leader      durableWritesSurviveTheLeader
-//      fails.
-//   f) A transaction commits only if nothing       commitsHaveNoConflict
-//      that it watches has changed.
-//   g) An aborted transaction never commits.       abortedTransactionsNeverCommit
+//   b5, b8, b9  A committed write never gets lost.   committedWritesNeverGetLost
+//   b5, b6      A write that is not committed is     uncommittedWritesAreInvisible
+//               invisible to all others.
+//   b6, b8      Each transaction that begins sees    newTransactionsSeeCommittedWrites
+//               all committed writes.
+//   b8          A write is durable, then visible,    durableThenVisibleThenAnswered
+//               and only then the client gets the
+//               answer.
+//   b8          A durable write survives if the      durableWritesSurviveTheLeader
+//               leader fails.
+//   b7          A transaction commits only if        commitsHaveNoConflict
+//               nothing that it watches has changed.
+//   b9          An aborted transaction never         abortedTransactionsNeverCommit
+//               commits.
+//
+// The labels are those of the core promises in README.md.
 //
 // HOW THE PROOF WORKS
 //
@@ -61,7 +65,8 @@ module transaction_promises {
 
   // ===== 3. THE SEVEN PROMISES: true after every step =====
 
-  // a) A committed write never gets lost. The answer stays "committed", and the log has
+  // Core promises b5, b8, and b9:
+  // A committed write never gets lost. The answer stays "committed", and the log has
   // the write on disk, just as the client has sent it. It is there only once: a second
   // time could replace a newer write of someone else, and then that one would be lost.
   val committedWritesNeverGetLost = and {
@@ -76,7 +81,8 @@ module transaction_promises {
     }),
   }
 
-  // b) No transaction sees a write that is not committed: one that still waits, one that
+  // Core promises b5 and b6:
+  // No transaction sees a write that is not committed: one that still waits, one that
   // is only durable, or one that is aborted. And what a transaction sees never changes.
   // This looks for values. A delete leaves no value behind. But if a transaction sees a
   // delete too early, it misses a committed write, and the next promise notices that.
@@ -92,7 +98,8 @@ module transaction_promises {
       transactions.get(id).snapshot == snapshotsBefore.get(id)),
   }
 
-  // c) A transaction that begins sees every committed write. So for each key, it sees
+  // Core promises b6 and b8:
+  // A transaction that begins sees every committed write. So for each key, it sees
   // what the last visible entry that writes this key has left there.
   val newTransactionsSeeCommittedWrites = newTransactions.forall(reader => {
     val visible = visibleEntries(log)
@@ -108,7 +115,8 @@ module transaction_promises {
     })
   })
 
-  // d) First a write is durable, then it is visible, and only then the client hears that
+  // Core promise b8:
+  // First a write is durable, then it is visible, and only then the client hears that
   // the transaction is committed. So what is visible now was durable one step before. The
   // second part only repeats isCommitted, to notice if someone changes it.
   val durableThenVisibleThenAnswered = and {
@@ -117,7 +125,8 @@ module transaction_promises {
       isCommitted(id) implies logHasWriteOf(visibleEntries(log), id)),
   }
 
-  // e) No step loses a durable write. The same is true if the leader fails now, even if
+  // Core promise b8:
+  // No step loses a durable write. The same is true if the leader fails now, even if
   // nobody knows yet that the write is durable. The next leader can make it visible, and
   // until then its client never hears that the transaction is aborted. No proof here says
   // how long that takes.
@@ -134,7 +143,8 @@ module transaction_promises {
     }
   }
 
-  // f) A transaction commits only if nothing that it watches has changed. So right before
+  // Core promise b7:
+  // A transaction commits only if nothing that it watches has changed. So right before
   // its write, each watched range is as in its snapshot. If a transaction watches all
   // that it reads, then it has the same effect as if it ran at this moment, alone. This
   // compares values. So a range that has changed and changed back counts as unchanged.
@@ -145,7 +155,8 @@ module transaction_promises {
       rangeIsUnchanged(watched, transactions.get(id).snapshot, contentJustBefore))
   })
 
-  // g) An aborted transaction never commits: it stays aborted. When a client hears
+  // Core promise b9:
+  // An aborted transaction never commits: it stays aborted. When a client hears
   // "aborted", it can do its work again. If the first try could still commit, the work
   // would be done twice.
   val abortedTransactionsNeverCommit = abortedBefore.subseteq(abortedIds)

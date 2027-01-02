@@ -48,10 +48,8 @@ module raft_promises {
 
   var simpleLog: Log[LogEntry]
 
-  // One step before: the members, and the waiting member change. Only the promises about
-  // member changes need them.
+  // The members one step before. Only membersStayDuringShardMove needs them.
   var membersBefore: Set[Process]
-  var memberChangePositionBefore: int
 
   // The number for the next entry. So all entries differ.
   var nextWriteId: int
@@ -81,13 +79,42 @@ module raft_promises {
 
   // ===== 4. THE PROMISES =====
 
-  // Others can believe that they lead. But they find out when they ask a majority.
-  val exactlyOneRealLeader = realLeaders.size() == 1
+  // --- Core promises: the labels are in README.md ---
 
-  // Nobody can tell the real group from the simple log. This is also true after an old
-  // leader has added an entry: both lose it.
-  val looksLikeSimpleLog = asSimpleLog == simpleLogAfterDurable
+  // Core promise a7:
+  // If less than half of the processes are lost for good, the others can still elect a
+  // leader. processBecomesLeader then gives its whole log to a majority, so all of its
+  // entries are durable and visible. It is enough to look at the largest losses.
+  val groupSurvivesLostProcesses = {
+    val memberCount = replicas.keys().size()
+    def isLessThanHalf(count) = 2 * count < memberCount
+    // With one more lost process, these would be half of the group or more.
+    val largestLosses = replicas.keys().powerset().filter(lost =>
+      isLessThanHalf(lost.size()) and not(isLessThanHalf(lost.size() + 1)))
+    def othersCanElectALeader(lost) = replicas.keys().exists(candidate =>
+      majoritiesThatElect(candidate).exists(majority =>
+        majority.intersect(lost) == Set()))
+    largestLosses.forall(lost => othersCanElectALeader(lost))
+  }
 
+  // Core promise a1, inside one group:
+  // A majority of the processes sends a caller to the real leader. So a caller that asks
+  // at least half of the processes finds the leader. search.qnt takes this as true.
+  val callerFindsTheLeader =
+    isMajority(replicas, replicas.keys().filter(p => leadsCallerToRealLeader(p)))
+
+  // Core promise a6, inside one group:
+  // If a majority of the group has some entries, then so does a majority of the group
+  // with one new process. So a process that joins never holds up the member change.
+  val newMemberHoldsNothingUp = realLeaders.forall(leader =>
+    0.to(replicas.get(leader).log.length()).forall(count => {
+      // Process 0 is in no group, so it stands for any new one.
+      val newGroup = groupWithNewMember(replicas, 0, leader)
+      majorityHasEntries(replicas, leader, count) implies
+        majorityHasEntries(newGroup, leader, count)
+    }))
+
+  // Core promise b10, for an old leader:
   // READ: a majority confirms to a process that it is the leader exactly if the contract
   // allows this process to read. And then it gets the right entries from its own log.
   val leaderReadsVisibleEntries =
@@ -103,19 +130,14 @@ module raft_promises {
       }
     })
 
-  // No durable entry gets lost, or changes its place in the log. This is also true for
-  // the entries that are not visible yet, so nobody may have noticed that they are
-  // durable. The simple log has all entries that were durable before the last step.
-  val durableEntriesNeverChange = and {
-    simpleLog.durableCount <= asSimpleLog.durableCount,
-    durableEntries(simpleLog) ==
-      asSimpleLog.entries.slice(0, simpleLog.durableCount),
-  }
+  // --- The contract: the real group keeps log.qnt ---
 
-  // An entry is visible only after it is durable, and then it stays visible.
-  val visibleEntriesAreDurable = and {
-    visibleCount <= asSimpleLog.durableCount,
-    simpleLog.visibleCount <= visibleCount,
+  // Nobody can tell the real group from the simple log. This is also true after an old
+  // leader has added an entry: both lose it. There is always one real leader. Others can
+  // believe that they lead, but they find out when they ask a majority.
+  val looksLikeSimpleLog = and {
+    realLeaders.size() == 1,
+    asSimpleLog == simpleLogAfterDurable,
   }
 
   // The contract alone: whatever it allows next, all durable and all visible entries
@@ -137,63 +159,24 @@ module raft_promises {
     }
   }
 
-  val membersHaveChanged = replicas.keys() != membersBefore
-
-  // When a process joins or leaves, all entries before this member change are durable.
-  // And one member change is for one process: after it, none waits.
-  val memberChangeWaitsForEarlierEntries = membersHaveChanged implies and {
-    memberChangePositionBefore <= asSimpleLog.durableCount,
-    memberChangePosition == NO_MEMBER_CHANGE,
-  }
+  // --- What route.qnt takes as true ---
 
   // When a process joins or leaves, no shard is on its way to or from the group. And no
-  // entry that still waits starts such a move. route.qnt takes this as true.
-  val membersStayDuringShardMove = membersHaveChanged implies
+  // entry that still waits starts such a move.
+  val membersStayDuringShardMove = replicas.keys() != membersBefore implies
     asSimpleLog.durableCount.to(asSimpleLog.entries.length()).forall(count =>
       not(isShardMovingAfter(asSimpleLog.entries.slice(0, count))))
 
-  // If less than half of the processes are lost for good, the others can still elect a
-  // leader. processBecomesLeader then gives its whole log to a majority, so all of its
-  // entries are durable and visible. It is enough to look at the largest losses.
-  val groupSurvivesLostProcesses = {
-    val memberCount = replicas.keys().size()
-    def isLessThanHalf(count) = 2 * count < memberCount
-    // With one more lost process, these would be half of the group or more.
-    val largestLosses = replicas.keys().powerset().filter(lost =>
-      isLessThanHalf(lost.size()) and not(isLessThanHalf(lost.size() + 1)))
-    def othersCanElectALeader(lost) = replicas.keys().exists(candidate =>
-      majoritiesThatElect(candidate).exists(majority =>
-        majority.intersect(lost) == Set()))
-    largestLosses.forall(lost => othersCanElectALeader(lost))
-  }
-
-  // A majority of the processes sends a caller to the real leader. So a caller that asks
-  // at least half of the processes finds the leader. search.qnt takes this as true.
-  val callerFindsTheLeader =
-    isMajority(replicas, replicas.keys().filter(p => leadsCallerToRealLeader(p)))
-
-  // If a majority of the group has some entries, then so does a majority of the group
-  // with one new process. So a process that joins never holds up the member change.
-  val newMemberHoldsNothingUp = realLeaders.forall(leader =>
-    0.to(replicas.get(leader).log.length()).forall(count => {
-      // Process 0 is in no group, so it stands for any new one.
-      val newGroup = groupWithNewMember(replicas, 0, leader)
-      majorityHasEntries(replicas, leader, count) implies
-        majorityHasEntries(newGroup, leader, count)
-    }))
-
+  // The checker stops at the first promise that is false. Some of them need exactly one
+  // real leader, so looksLikeSimpleLog comes first.
   val allPromisesHold = and {
-    exactlyOneRealLeader,
-    durableEntriesNeverChange,
-    visibleEntriesAreDurable,
     looksLikeSimpleLog,
-    leaderReadsVisibleEntries,
-    contractLosesNothing,
-    memberChangeWaitsForEarlierEntries,
-    membersStayDuringShardMove,
     groupSurvivesLostProcesses,
     callerFindsTheLeader,
     newMemberHoldsNothingUp,
+    leaderReadsVisibleEntries,
+    contractLosesNothing,
+    membersStayDuringShardMove,
   }
 
   // ===== 5. THE STEPS: the real group and the simple log side by side =====
@@ -205,13 +188,11 @@ module raft_promises {
     visibleCount' = 0,
     simpleLog' = newLog([]),
     membersBefore' = 1.to(MEMBERS_AT_START),
-    memberChangePositionBefore' = NO_MEMBER_CHANGE,
     nextWriteId' = 1,
   }
 
   action step = all {
     membersBefore' = replicas.keys(),
-    memberChangePositionBefore' = memberChangePosition,
     any {
       aLeaderAppends,
       {

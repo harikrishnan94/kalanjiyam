@@ -157,6 +157,7 @@ module transaction_refinement {
         contentInRange(contentBefore, shard) == contentInRange(contentNow, shard)
     }))
 
+  // Core promise a2, inside one group:
   // No client waits for something that can never happen. If a transaction still runs,
   // then its write is in the log, or its leader still waits for the request. So if the
   // leader refuses a write, or a new leader comes, the transaction aborts at once. The

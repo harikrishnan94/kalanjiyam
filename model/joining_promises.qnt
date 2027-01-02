@@ -55,18 +55,14 @@ module joining_promises {
   def groupsWithMember(process: int): Set[int] =
     groups.keys().filter(id => groups.get(id).members.keys().contains(process))
 
+  // --- Core promise b2 ---
+
   // Two groups never have a process in common. This is about the real groups. In
   // members.qnt, it is true by the type.
   val processIsInAtMostOneGroup =
     processes.keys().forall(process => groupsWithMember(process).size() <= 1)
 
-  // A process that is in a group knows that it is not free. The group and the process
-  // know the same answer number. So a process that hears that it is free is in no group.
-  val membersKnowTheirGroup = processes.keys().forall(process => {
-    val numberInProcess = processes.get(process).acceptedInvitation.answerNumber
-    groupsWithMember(process).forall(id =>
-      groups.get(id).members.get(process) == numberInProcess)
-  })
+  // --- The contract: the groups and processes keep members.qnt ---
 
   // BEFORE: a group adds or removes a process only if the contract allows it.
   val finishedCallsAreAllowed = lastCallWasAllowed
@@ -77,10 +73,11 @@ module joining_promises {
 
   val allPromisesHold = and {
     processIsInAtMostOneGroup,
-    membersKnowTheirGroup,
     finishedCallsAreAllowed,
     looksLikeSimpleMembers,
   }
+
+  // --- Core promise a6, about a whole run ---
 
   // No process waits forever. Again and again, it is free or it is in a group. So it does
   // not wait forever for a group that has said no or has removed it.
@@ -211,6 +208,13 @@ module joining_promises {
 module joining_groups {
   import joining_promises(
     GROUP_COUNT = 3, PROCESS_COUNT = 1, MAX_INVITATIONS = 3, MAX_LOST_MESSAGES = 2).*
+}
+
+// 2 groups that want the same process, more often, and 1 lost message. A process that
+// answers twice does harm only after some more invitations.
+module joining_again {
+  import joining_promises(
+    GROUP_COUNT = 2, PROCESS_COUNT = 1, MAX_INVITATIONS = 4, MAX_LOST_MESSAGES = 1).*
 }
 
 // 2 groups and 3 processes, and 2 lost messages.

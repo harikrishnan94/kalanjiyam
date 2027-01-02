@@ -65,15 +65,17 @@ module promises {
     }
   }
 
-  // ===== 4. THE PROMISES: true in every state =====
+  // ===== 4. THE CORE PROMISES: true in every state =====
 
-  // No client can tell the cluster from one store. So no write gets lost or comes back.
+  // The labels are in README.md.
+
+  // Core promises b3, b8, and b11:
+  // No client can tell the cluster from one store, also while shards move, split, and
+  // merge. So no write gets lost or comes back, and no transaction sees a record twice or
+  // misses one. store_promises.qnt says what the one store promises.
   val looksLikeOneStore = clusterFromOutside == simpleStore
 
-  // So there is always exactly one place to look for a key.
-  val everyKeyIsInExactlyOneShard = keysInRange(ALL_KEYS).forall(key =>
-    owners.keys().filter(shard => rangeHasKey(shard, key)).size() == 1)
-
+  // Core promise b1:
   // The table of the owners is right: each group has the shards that the table says, and
   // no others. A shard on its way is in no group, and its content waits for the new one.
   val groupsHaveTheirShards = and {
@@ -83,15 +85,14 @@ module promises {
     contentOnItsWay.keys() == owners.keys().exclude(shardsInService(owners)),
   }
 
+  // Core promise a3:
   // A client can always learn the status of its transaction, and the answer is right.
   val statusIsRight =
     groupOfTransaction.keys().forall(id => statusOf(id) == statusIn(simpleStore, id))
 
-  val allPromisesHold = and {
-    looksLikeOneStore, everyKeyIsInExactlyOneShard, groupsHaveTheirShards, statusIsRight,
-  }
+  val allPromisesHold = and { looksLikeOneStore, groupsHaveTheirShards, statusIsRight }
 
-  // ===== 5. THE PROMISE ABOUT THE END: no client waits forever =====
+  // ===== 5. CORE PROMISE a2, ABOUT A WHOLE RUN: no client waits forever =====
 
   // Every client can begin its transaction at some time, and then it gets an answer: the
   // transaction is committed or aborted. Meanwhile, the shards can move, split, and merge

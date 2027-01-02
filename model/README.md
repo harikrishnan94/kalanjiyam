@@ -31,6 +31,64 @@ for the names in them. Each proof that compares the two says at its top how it d
 | How a shard moves, with messages only | [moves](moves.qnt) | [messages](messages.qnt) | [messages_promises](messages_promises.qnt) |
 | Which group a process is in, and how it joins | [members](members.qnt) | [joining](joining.qnt) | [joining_promises](joining_promises.qnt) |
 
+## What the model must show
+
+The system must do all the interesting things, and some things must never break. So there
+are two lists. The promises in them are the **core promises**. The proof files name them
+by their labels, for example b7. All other checks are about the contracts, or show that
+the proofs notice mistakes.
+
+**a) What the system does.** Such a promise is broken if the thing never happens. Most of
+the proofs take as true that a message arrives if it is sent again and again, and that
+every group works again at some time, and then finishes its writes.
+
+| | What happens | Promise |
+| --- | --- | --- |
+| a1 | A search for a key ends at the group that has it. During a move, the new group tells the caller to wait. | `everyCallerCanFindItsKey` in [tree_promises](tree_promises.qnt), `everyAnswerIsRight` in [tree_refinement](tree_refinement.qnt), `callerFindsTheLeader` in [raft_promises](raft_promises.qnt) |
+| a2 | Every transaction ends: committed or aborted. | `everyClientGetsAnAnswer` in [promises](promises.qnt), `runningTransactionsCanStillCommit` in [transaction_refinement](transaction_refinement.qnt) |
+| a3 | If the answer gets lost, the client can ask again, and gets the right status. | `statusIsRight` in [promises](promises.qnt) |
+| a4 | Every move of a shard ends. | `everyMoveEnds` in [messages_promises](messages_promises.qnt) and [tree_promises](tree_promises.qnt) |
+| a5 | Shards split, merge, and move, and any key range can become a shard. | None yet, see below |
+| a6 | Processes join and leave, and none waits forever. | `noProcessWaitsForever` in [joining_promises](joining_promises.qnt), `everyGroupGetsToChangeMembers` in [tree_promises](tree_promises.qnt), `newMemberHoldsNothingUp` in [raft_promises](raft_promises.qnt) |
+| a7 | A group can go on after it loses less than half of its processes. | `groupSurvivesLostProcesses` in [raft_promises](raft_promises.qnt) |
+| a8 | A scan across shards ends. | None yet |
+| a9 | Groups are created and removed. | None yet |
+
+**b) What never breaks.** These are true after every step. Each proof also tries what can
+happen in its own part: a leader fails, a process joins or leaves, a message gets lost, or
+a shard moves, splits, or merges.
+
+| | What is always true | Promise |
+| --- | --- | --- |
+| b1 | Each key is in exactly one shard, and at most one group serves it. | `everyShardHasOneGroup` in [tree_promises](tree_promises.qnt), `groupsHaveTheirShards` in [promises](promises.qnt) |
+| b2 | A process is in at most one group. | `processIsInAtMostOneGroup` in [joining_promises](joining_promises.qnt) |
+| b3 | In one shard, a transaction sees no record twice and misses none. | `looksLikeOneStore` in [promises](promises.qnt), `readsShowOneMoment` in [store_promises](store_promises.qnt) |
+| b4 | The same for a scan across shards. | None yet |
+| b5 | A transaction writes everything or nothing. | `committedWritesNeverGetLost` and `uncommittedWritesAreInvisible` in [transaction_promises](transaction_promises.qnt) |
+| b6 | A transaction sees one moment, and only committed writes. | `uncommittedWritesAreInvisible` and `newTransactionsSeeCommittedWrites`, same file |
+| b7 | A transaction commits only if nothing that it watches has changed. | `commitsHaveNoConflict`, same file |
+| b8 | A committed write is never lost, and later transactions see it. | `committedWritesNeverGetLost`, `newTransactionsSeeCommittedWrites`, `durableThenVisibleThenAnswered`, and `durableWritesSurviveTheLeader`, same file. While shards move: `looksLikeOneStore` in [promises](promises.qnt) |
+| b9 | "Committed" and "aborted" never change, and a repeated request writes once. | `committedWritesNeverGetLost` and `abortedTransactionsNeverCommit`, same file |
+| b10 | An old leader or an old group never answers with old data. | `leaderReadsVisibleEntries` in [raft_promises](raft_promises.qnt), `callersGetTheRightAnswer` in [messages_promises](messages_promises.qnt), `everyAnswerIsRight` in [tree_refinement](tree_refinement.qnt) |
+| b11 | All transactions on single shards fit into one order, if each one watches all that it reads. | `looksLikeOneStore` in [promises](promises.qnt), `watchedRangesUnchangedAtCommit` in [store_promises](store_promises.qnt) |
+| b12 | No transaction aborts without a reason. | None yet |
+
+`looksLikeOneStore` says that the whole cluster acts like [store](store.qnt).
+[store_promises](store_promises.qnt) proves what this one store promises. So b5, b6, b7,
+b8, and b9 are also true for the whole cluster. Only "durable" is about one group alone.
+
+What has no proof yet:
+
+- **a1, in part:** the tree must stay as it is during the search.
+- **a5:** the proofs go through splits, merges, and moves, and the broken rules with
+  `forbids` in their names show this. Nothing shows that every key range can become a
+  shard.
+- **a6, in part:** no process waits forever, but nothing shows that one ever joins. A
+  group can always say no.
+- **a8 and b4** wait for transactions across shards.
+- **a9:** in the model, all groups are there from the start.
+- **b12:** a real group that aborts everything would pass today.
+
 Six more files help:
 
 - [pezhai](pezhai.qnt) has the basic types.

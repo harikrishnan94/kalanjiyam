@@ -108,6 +108,7 @@ add_promise_check(
   messages_end_groups.moves_end messages_promises.qnt messages_end_groups everyMoveEnds ok
 )
 add_state_check(joining_promises.qnt joining_groups ok)
+add_state_check(joining_promises.qnt joining_again ok)
 add_state_check(joining_promises.qnt joining_processes ok)
 add_promise_check(
   joining_groups.nobody_waits joining_promises.qnt joining_groups

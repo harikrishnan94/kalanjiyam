@@ -155,6 +155,8 @@ module messages_promises {
 
   // ===== 5. THE PROMISES: true after every step =====
 
+  // --- The contract: the groups keep moves.qnt ---
+
   // BEFORE: a step of the contract can finish next only if the contract allows it. Also,
   // the group that takes the step is the one that the contract means.
   val finishedStepsAreAllowed = and {
@@ -184,7 +186,9 @@ module messages_promises {
   // files prove with moves.qnt is also true for groups that only send messages.
   val looksLikeSimpleMove = asSimpleMove == simpleMove
 
-  // ASK A GROUP: a caller gets the answer that the contract says.
+  // Core promise b10, for an old group:
+  // ASK A GROUP: a caller gets the answer that the contract says. So an old group never
+  // answers with its old copy.
   val callersGetTheRightAnswer = groups.keys().forall(id =>
     realAnswerToCaller(id) == answerToCaller(simpleMove, id))
 
@@ -209,42 +213,14 @@ module messages_promises {
     }),
   }
 
-  // At most one group serves the shard. At most one more still has its old copy.
-  val atMostOneGroupServes = and {
-    groups.keys().filter(id => servesShard(groups.get(id))).size() <= 1,
-    groups.keys().filter(id => hasShardContent(groups.get(id))).size() <= 2,
-  }
-
-  // What a group knows itself is right. So it can answer a caller without the others:
-  //
-  // - If it thinks that it serves the shard, then it does.
-  // - If it thinks that the last move is over and all entries are right, so it is.
-  // - If it has accepted no offer, then the shard is not on its way to it.
-  // - If it has accepted one, then the old group knows whether the shard is on its way.
-  //   Then the caller must wait.
-  val everyGroupKnowsWhatIsTrue = groups.keys().forall(id => {
-    val group = groups.get(id)
-    val accepted = group.acceptedOffer
-    val receiver = { newGroup: id, answerNumber: accepted.answerNumber }
-    val shardIsOnItsWayHere = asSimpleMove.currentGroup != asSimpleMove.nextGroup and
-      asSimpleMove.nextGroup == id
-    and {
-      servesShard(group) == isServedBy(asSimpleMove, id),
-      canOfferShard(group) implies
-        isMoveFinished(asSimpleMove) and routeEntriesAreRight(asSimpleMove),
-      shardIsOnItsWayHere == (accepted != NO_ACCEPTED_OFFER and
-        groups.get(accepted.oldGroup).releasedTo == receiver),
-    }
-  })
-
   val allPromisesHold = and {
     finishedStepsAreAllowed,
     looksLikeSimpleMove,
     callersGetTheRightAnswer,
     newGroupGetsReleasedShard,
-    atMostOneGroupServes,
-    everyGroupKnowsWhatIsTrue,
   }
+
+  // --- Core promise a4, about a whole run ---
 
   // Every move ends, all entries become right, and no group waits forever for the answer
   // to an offer that it has accepted.

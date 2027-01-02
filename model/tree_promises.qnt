@@ -68,8 +68,9 @@ module tree_promises {
   import tree_start.*
   export tree_start.*
 
-  // ===== 2. THE PROMISES =====
+  // ===== 2. THE CORE PROMISES: the labels are in README.md =====
 
+  // Core promise b1:
   // On each level, at most one served shard has a key, and one group serves it. At most
   // one group keeps an old copy with this key. Each key always has a leaf shard. No
   // process is in two groups. So two groups never change the same key.
@@ -91,6 +92,22 @@ module tree_promises {
         groups.get(first).members.intersect(groups.get(second).members) == Set()),
   }
 
+  // Whether the caller surely reaches a group that ends its search: this group serves the
+  // leaf shard with the key, or tells the caller to wait for a shard on its way.
+  def callerGetsAnswer(key: Key, search: Search): bool = groups.keys().exists(id => {
+    val members = groups.get(id).members
+    val notAsked = members.exclude(search.nextEntry.processes)
+    and {
+      // The leader is not among them, or they alone would be a majority.
+      2 * notAsked.size() <= members.size(),
+      or {
+        shardsWithKey(shardsServedBy(groups, id), key).exists(shard => shard.level == 0),
+        shardsWithKey(shardsArrivingAt(groups, id), key) != Set(),
+      },
+    }
+  })
+
+  // Core promise a1:
   // A caller finds the group that serves its key, or one that tells it to wait. This is
   // true whatever is in its own cache and in all others.
   //
@@ -105,22 +122,23 @@ module tree_promises {
       groups.keys().map(id => shardsWithKey(shardsStillWith(id), key)).flatten().size()
     // 2 steps for wrong entries, 1 for the root, and 2 for each shard below the root.
     val mostSteps = 2 + 1 + 2 * (shardsOnTheWay - 1)
-    // Takes all possible steps of all searches together, this many times. A search that
-    // has found the group, or must wait, has no next step. So an empty set at the end
-    // means that all searches are over.
+    // A search has no next step once the caller has its answer. If it has no next step
+    // without an answer, then the caller has given up. Such a search stays as it is here,
+    // so it is never over.
+    def searchesAfterStep(search) = {
+      val nextSearches =
+        possibleNextSearches(rootEntry, groups, ALL_PROCESSES, key, search)
+      if (nextSearches == Set() and not(callerGetsAnswer(key, search))) Set(search)
+      else nextSearches
+    }
+    // Takes all possible steps of all searches together, this many times. So an empty set
+    // at the end means that all searches are over.
     val searchesAtTheEnd = 1.to(mostSteps).fold(firstSearches, (searches, _) =>
-      searches.map(search =>
-        possibleNextSearches(rootEntry, groups, ALL_PROCESSES, key, search)).flatten())
+      searches.map(search => searchesAfterStep(search)).flatten())
     searchesAtTheEnd == Set()
   })
 
-  // A group tells a caller to wait for a shard only while no group serves the shard.
-  val callersWaitOnlyIfNoGroupServes = groups.keys().forall(id =>
-    shardsArrivingAt(groups, id).intersect(allServedShards) == Set())
-
-  val allPromisesHold = and {
-    everyShardHasOneGroup, everyCallerCanFindItsKey, callersWaitOnlyIfNoGroupServes,
-  }
+  val allPromisesHold = and { everyShardHasOneGroup, everyCallerCanFindItsKey }
 
   // --- What happens at some time ---
 
@@ -132,6 +150,7 @@ module tree_promises {
   temporal possibleMoveStepsHappen = 0.to(ROOT_LEVEL).forall(level =>
     strongFair(moveGoesOn(level), (groups, rootEntry)))
 
+  // Core promise a4:
   // Every move of a shard ends, and then all entries that lead to the shard are right.
   temporal everyMoveEnds = possibleMoveStepsHappen implies
     0.to(ROOT_LEVEL).forall(level => always(eventually(and {
@@ -140,6 +159,7 @@ module tree_promises {
         shard.level == level implies entriesPointTo(shard, groupServing(shard))),
     })))
 
+  // Core promise a6, for a group:
   // Once a group starts no new moves and agrees to none, a process can join or leave it
   // at some time. This is more than everyMoveEnds says, because the group needs all of
   // its entries to be right at the same moment.
