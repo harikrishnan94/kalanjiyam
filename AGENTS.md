@@ -12,6 +12,8 @@ This includes small fixes, tests, scripts, and code written in chat.
 
 - Use [write-cpp](.agents/skills/write-cpp/SKILL.md) for all C++. It has the
   rules for modules, lifetime annotations, GSL, coroutines, threads, and C++26.
+- Use [write-model](.agents/skills/write-model/SKILL.md) for all Quint models. It
+  says which models and proofs each component needs.
 - Use [reduce-complexity](.agents/skills/reduce-complexity/SKILL.md) to choose
   the simplest approach that meets the requirements, then check it again
   before handing off.
@@ -64,6 +66,10 @@ change. A request to review code does not authorize edits.
   of Kalanjiyam. Read it before you change behavior that it describes.
 - It must never go out of date with the source. Change the model and the code
   together, in the same pull request.
+- Every component has a simple model, which is only the contract with its callers.
+  It also has a real model with proofs of its promises, and a proof that the real
+  model keeps the contract. Larger models use the simple model in place of the
+  real one. [write-model](.agents/skills/write-model/SKILL.md) has the rules.
 - Run the `model` workflow in the [README](README.md) before handing off a change to
   either of them.
 

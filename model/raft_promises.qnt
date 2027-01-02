@@ -5,13 +5,27 @@
 //
 // HOW THE PROOF WORKS
 //
-// The proof looks at the real group from outside, as if it had only one log. That is
-// asSimpleLog. It also remembers how this log looked one step before. Then each step of
-// the processes must be an allowed step of the simple log.
+// The checker runs the real group and the simple log side by side, like a class and its
+// mock in a test. Both get the same calls. After each step, both must look the same from
+// outside. For this, asSimpleLog shows the real group as if it had only one log:
 //
-//   before the step    asSimpleLog was [A, B], 1 committed       <- stateBefore
-//   the step           process 2 copies B from the leader
-//   after the step     asSimpleLog is [A, B], 2 committed        <- allowed: B commits
+//   real group     leader     process 2       leader makes     process 2 becomes
+//                  adds B     copies B        B visible        the leader
+//                    |                            |                |
+//   simple log     append     B is durable    B is visible     a new leader comes
+//
+// An entry gets durable in the real group when enough processes have it. Nobody decides
+// this, and nobody needs to notice it. So no step of raft.qnt says it. The simple log
+// looks at the real group and follows, see simpleLogAfterDurable.
+//
+// WHAT IT DOES NOT SHOW
+//
+// It does not show that an entry ever gets durable or visible, or that a leader is ever
+// elected. Only groupSurvivesLostProcesses says that an election is possible. Nothing
+// here tells an old leader that its entry is lost. It finds out when it asks a majority.
+//
+// A comparison does not notice a contract that allows more than the real group does. For
+// what matters most, contractLosesNothing looks at the contract alone.
 module raft_promises {
   import pezhai.* from "./pezhai"
   import log.* from "./log"
@@ -30,17 +44,14 @@ module raft_promises {
   // If there are more processes than members at the start, then processes join and leave.
   pure val MEMBERS_CAN_CHANGE = ALL_PROCESSES.size() > MEMBERS_AT_START
 
-  // ===== 2. WHAT THE PROOF REMEMBERS =====
+  // ===== 2. THE SIMPLE LOG THAT RUNS BESIDE THE REAL GROUP =====
 
-  // One step before: the simple log, the members, and the waiting member change.
-  var stateBefore: Log[LogEntry]
+  var simpleLog: Log[LogEntry]
+
+  // One step before: the members, and the waiting member change. Only the promises about
+  // member changes need them.
   var membersBefore: Set[Process]
   var memberChangePositionBefore: int
-
-  // The entry that a leader added in the last step, and the term of this leader.
-  // NO_APPEND if the last step was another one.
-  var lastAppend: { entry: LogEntry, term: int }
-  pure val NO_APPEND = { entry: { writeId: 0, shardIsMoving: false }, term: 0 }
 
   // The number for the next entry. So all entries differ.
   var nextWriteId: int
@@ -55,66 +66,95 @@ module raft_promises {
     val leader = realLeaders.fold(0, (_, p) => p)
     {
       entries: replicas.get(leader).log,
-      committedCount: committedCount(leader),
+      durableCount: durableCount(leader),
+      visibleCount: visibleCount,
       leaderTerm: replicas.get(leader).term,
     }
   }
 
+  // The simple log, after the same entries got durable as in the real group. The variable
+  // simpleLog does not have this yet for the last step, because a step cannot read the
+  // state that it makes. If the contract does not allow it, then nothing changes here,
+  // and looksLikeSimpleLog fails.
+  def simpleLogAfterDurable: Log[LogEntry] =
+    logAfterDurableUpTo(simpleLog, asSimpleLog.durableCount)
+
   // ===== 4. THE PROMISES =====
 
-  // Others can believe that they lead. But they find out when they ask a majority. So a
-  // leader that has asked a majority can answer from its committed entries.
+  // Others can believe that they lead. But they find out when they ask a majority.
   val exactlyOneRealLeader = realLeaders.size() == 1
 
-  // No committed entry gets lost, or changes its place in the log.
-  val committedEntriesNeverChange = and {
-    stateBefore.committedCount <= asSimpleLog.committedCount,
-    committedEntries(stateBefore) ==
-      asSimpleLog.entries.slice(0, stateBefore.committedCount),
-  }
+  // Nobody can tell the real group from the simple log. This is also true after an old
+  // leader has added an entry: both lose it.
+  val looksLikeSimpleLog = asSimpleLog == simpleLogAfterDurable
 
-  // Each step of the processes is a step of the simple log. A group with one process adds
-  // an entry and commits it in the same step. So the append comes first, and then the
-  // other steps.
-  val everyStepIsALogStep = {
-    val afterAppend = if (lastAppend == NO_APPEND) stateBefore
-      else logAfterAppend(stateBefore, lastAppend.term, lastAppend.entry)
-    isAllowedLogStep(afterAppend, asSimpleLog)
-  }
-
-  // isAllowedLogStep in log.qnt gives the right answer. It says yes to a commit, and to a
-  // commit with a new leader after it, exactly if canCommitUpTo allows this count. And it
-  // says no to an append. transaction.qnt relies on these steps.
-  val logStepCheckIsExact = and {
-    // An append: the check cannot know whether a leader really got this entry.
-    not(isAllowedLogStep(asSimpleLog,
-      logAfterAppend(asSimpleLog, asSimpleLog.leaderTerm, NO_APPEND.entry))),
-    0.to(asSimpleLog.entries.length()).forall(count => {
-      val afterCommit = logAfterCommit(asSimpleLog, count)
-      val afterBoth = logAfterLeaderChange(afterCommit)
-      val isAllowed = canCommitUpTo(asSimpleLog, count)
+  // READ: a majority confirms to a process that it is the leader exactly if the contract
+  // allows this process to read. And then it gets the right entries from its own log.
+  val leaderReadsVisibleEntries =
+    replicas.keys().filter(p => believesItIsLeader(p)).forall(process => {
+      val isConfirmed = possibleLeaderAnswers(process).contains(process)
       and {
-        isAllowedLogStep(asSimpleLog, afterCommit) == isAllowed,
-        isAllowedLogStep(asSimpleLog, afterBoth) == isAllowed,
+        isConfirmed == canReadLog(simpleLogAfterDurable, replicas.get(process).term),
+        isConfirmed implies and {
+          visibleCount <= replicas.get(process).log.length(),
+          replicas.get(process).log.slice(0, visibleCount) ==
+            visibleEntries(simpleLogAfterDurable),
+        },
       }
-    }),
+    })
+
+  // No durable entry gets lost, or changes its place in the log. This is also true for
+  // the entries that are not visible yet, so nobody may have noticed that they are
+  // durable. The simple log has all entries that were durable before the last step.
+  val durableEntriesNeverChange = and {
+    simpleLog.durableCount <= asSimpleLog.durableCount,
+    durableEntries(simpleLog) ==
+      asSimpleLog.entries.slice(0, simpleLog.durableCount),
+  }
+
+  // An entry is visible only after it is durable, and then it stays visible.
+  val visibleEntriesAreDurable = and {
+    visibleCount <= asSimpleLog.durableCount,
+    simpleLog.visibleCount <= visibleCount,
+  }
+
+  // The contract alone: whatever it allows next, all durable and all visible entries
+  // stay, and only durable ones are visible.
+  val contractLosesNothing = {
+    def losesNothing(logAfter) = and {
+      simpleLog.durableCount <= logAfter.durableCount,
+      simpleLog.visibleCount <= logAfter.visibleCount,
+      logAfter.visibleCount <= logAfter.durableCount,
+      logAfter.durableCount <= logAfter.entries.length(),
+      durableEntries(simpleLog) == logAfter.entries.slice(0, simpleLog.durableCount),
+    }
+    and {
+      losesNothing(logAfterLeaderChange(simpleLog)),
+      0.to(simpleLog.entries.length()).forall(count => and {
+        losesNothing(logAfterDurableUpTo(simpleLog, count)),
+        losesNothing(logAfterVisibleUpTo(simpleLog, count)),
+      }),
+    }
   }
 
   val membersHaveChanged = replicas.keys() != membersBefore
 
-  // When a process joins or leaves, all entries before this member change are committed.
-  val memberChangeWaitsForEarlierEntries =
-    membersHaveChanged implies memberChangePositionBefore <= asSimpleLog.committedCount
+  // When a process joins or leaves, all entries before this member change are durable.
+  // And one member change is for one process: after it, none waits.
+  val memberChangeWaitsForEarlierEntries = membersHaveChanged implies and {
+    memberChangePositionBefore <= asSimpleLog.durableCount,
+    memberChangePosition == NO_MEMBER_CHANGE,
+  }
 
   // When a process joins or leaves, no shard is on its way to or from the group. And no
   // entry that still waits starts such a move. route.qnt takes this as true.
   val membersStayDuringShardMove = membersHaveChanged implies
-    asSimpleLog.committedCount.to(asSimpleLog.entries.length()).forall(count =>
+    asSimpleLog.durableCount.to(asSimpleLog.entries.length()).forall(count =>
       not(isShardMovingAfter(asSimpleLog.entries.slice(0, count))))
 
   // If less than half of the processes are lost for good, the others can still elect a
   // leader. processBecomesLeader then gives its whole log to a majority, so all of its
-  // entries are committed. It is enough to look at the largest losses.
+  // entries are durable and visible. It is enough to look at the largest losses.
   val groupSurvivesLostProcesses = {
     val memberCount = replicas.keys().size()
     def isLessThanHalf(count) = 2 * count < memberCount
@@ -144,9 +184,11 @@ module raft_promises {
 
   val allPromisesHold = and {
     exactlyOneRealLeader,
-    committedEntriesNeverChange,
-    everyStepIsALogStep,
-    logStepCheckIsExact,
+    durableEntriesNeverChange,
+    visibleEntriesAreDurable,
+    looksLikeSimpleLog,
+    leaderReadsVisibleEntries,
+    contractLosesNothing,
     memberChangeWaitsForEarlierEntries,
     membersStayDuringShardMove,
     groupSurvivesLostProcesses,
@@ -154,30 +196,41 @@ module raft_promises {
     newMemberHoldsNothingUp,
   }
 
-  // ===== 5. THE STEPS THAT THE CHECKER TRIES =====
+  // ===== 5. THE STEPS: the real group and the simple log side by side =====
 
   // Process 1 is the first leader, and all logs are empty.
   action start = all {
     replicas' = 1.to(MEMBERS_AT_START).mapBy(_ => { log: [], leader: 1, term: 1 }),
     memberChangePosition' = NO_MEMBER_CHANGE,
-    stateBefore' = newLog([]),
+    visibleCount' = 0,
+    simpleLog' = newLog([]),
     membersBefore' = 1.to(MEMBERS_AT_START),
     memberChangePositionBefore' = NO_MEMBER_CHANGE,
-    lastAppend' = NO_APPEND,
     nextWriteId' = 1,
   }
 
-  // One step: a leader adds an entry, or something else happens in the group.
   action step = all {
-    stateBefore' = asSimpleLog,
     membersBefore' = replicas.keys(),
     memberChangePositionBefore' = memberChangePosition,
     any {
       aLeaderAppends,
-      all { anythingElse, lastAppend' = NO_APPEND, nextWriteId' = nextWriteId },
+      {
+        // Any member. The actions below check whether it leads.
+        nondet member = replicas.keys().oneOf()
+        all {
+          any {
+            leaderMakesNextEntryVisible(member),
+            aNewLeaderComes(member),
+            all { anythingElse(member), simpleLog' = simpleLogAfterDurable },
+          },
+          nextWriteId' = nextWriteId,
+        }
+      },
     },
   }
 
+  // The simple log gets the same entry, with the term of this leader. So if it is an old
+  // leader, the simple log loses the entry.
   action aLeaderAppends = {
     nondet leader = replicas.keys().oneOf()
     // Shard moves make a difference only if the members can change.
@@ -187,26 +240,40 @@ module raft_promises {
     all {
       nextWriteId <= MAX_ENTRIES,
       leaderAppendsEntry(leader, entry),
-      lastAppend' = { entry: entry, term: replicas.get(leader).term },
+      simpleLog' =
+        logAfterAppend(simpleLogAfterDurable, replicas.get(leader).term, entry),
       nextWriteId' = nextWriteId + 1,
     }
   }
 
-  action anythingElse = {
-    // Any member. The actions below check whether it leads.
-    nondet member = replicas.keys().oneOf()
-    any {
-      {
-        nondet follower = replicas.keys().oneOf()
-        nondet count = 0.to(replicas.get(member).log.length()).oneOf()
-        followerCopiesLog(follower, member, count)
-      },
-      all {
-        highestTerm(replicas, replicas.keys()) <= MAX_NEW_LEADERS,
-        processBecomesLeader(member),
-      },
-      all { MEMBERS_CAN_CHANGE, membersChange(member) },
+  action leaderMakesNextEntryVisible(leader: Process): bool = all {
+    nextEntryBecomesVisible(leader),
+    simpleLog' =
+      logAfterVisibleUpTo(simpleLogAfterDurable, simpleLogAfterDurable.visibleCount + 1),
+  }
+
+  // The new leader keeps its whole log, also entries that were not durable. In the simple
+  // log, these get durable first. Then the new leader comes, and makes them all visible.
+  action aNewLeaderComes(process: Process): bool = {
+    val keptCount = replicas.get(process).log.length()
+    val keptEntriesAreDurable = logAfterDurableUpTo(simpleLogAfterDurable, keptCount)
+    all {
+      highestTerm(replicas, replicas.keys()) <= MAX_NEW_LEADERS,
+      processBecomesLeader(process),
+      simpleLog' =
+        logAfterVisibleUpTo(logAfterLeaderChange(keptEntriesAreDurable), keptCount),
     }
+  }
+
+  // In all these steps, entries can get durable, and nothing else changes in the simple
+  // log. This can also happen when a process leaves: then fewer processes are a majority.
+  action anythingElse(member: Process): bool = any {
+    {
+      nondet follower = replicas.keys().oneOf()
+      nondet count = 0.to(replicas.get(member).log.length()).oneOf()
+      followerCopiesLog(follower, member, count)
+    },
+    all { MEMBERS_CAN_CHANGE, membersChange(member) },
   }
 
   action membersChange(leader: Process): bool = any {

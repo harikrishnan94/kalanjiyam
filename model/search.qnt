@@ -1,8 +1,8 @@
 // SEARCH: how a caller finds the group that has a key.
 //
 // Real model. It searches in the tree of route.qnt. tree_promises.qnt proves that a
-// caller always finds its key, or learns that it must wait. There is no state here,
-// because a caller changes nothing.
+// caller always finds its key, or learns that it must wait. tree_refinement.qnt proves
+// that this answer is right. There is no state here, because a caller changes nothing.
 //
 // THE STORY
 //

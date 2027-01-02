@@ -1,8 +1,8 @@
 // ROUTE: the tree of shards, and how its shards move between groups.
 //
 // Real model. It acts like the table in owners.qnt, and each shard moves as in moves.qnt.
-// search.qnt says how a caller finds a key in this tree. tree_promises.qnt has the proof
-// for both files.
+// tree_refinement.qnt proves this. search.qnt says how a caller finds a key in this tree.
+// tree_promises.qnt has the promises of both files.
 //
 // THE STORY
 //
@@ -41,7 +41,7 @@
 //
 // - A group can change its shards and its entries in one step, or its members. The leader
 //   checks such a change also against earlier changes that still wait. The proof is in
-//   transaction_promises.qnt, and for the members in raft_promises.qnt.
+//   transaction_refinement.qnt, and for the members in raft_promises.qnt.
 // - A step here can depend on facts about another group. messages_promises.qnt proves
 //   that groups can take the steps of moves.qnt with messages alone, also if some get
 //   lost or come late. joining_promises.qnt proves the same for a process that joins.
@@ -56,6 +56,7 @@
 module route {
   import pezhai.* from "./pezhai"
   import owners.* from "./owners"
+  import members.* from "./members"
 
   // ===== 1. WHAT THE DATA LOOKS LIKE =====
 
@@ -421,18 +422,20 @@ module route {
   // WHO    one process, and this group
   // WHAT   the process leaves if it is a member. If not, it joins.
   // WHEN   canChangeMembers allows it. The last member cannot leave, and a process joins
-  //        only if it is in no group.
+  //        only if members.qnt allows it: it must be in no group.
   action processJoinsOrLeaves(id: GroupId, process: Process): bool = {
     val group = groups.get(id)
     val isMember = group.members.contains(process)
-    val isInNoGroup = groups.keys().forall(otherId =>
-      not(groups.get(otherId).members.contains(process)))
-    val newMembers = if (isMember) group.members.exclude(Set(process))
-      else group.members.union(Set(process))
+    // The members of all groups, as members.qnt has them. This starts with an empty map,
+    // and adds one group after the other.
+    val membersBefore = groups.keys().fold(Map(), (found, otherId) =>
+      mergeMaps(found, groups.get(otherId).members.mapBy(_ => otherId)))
+    val membersAfter = if (isMember) membersAfterLeave(membersBefore, id, process)
+      else membersAfterJoin(membersBefore, id, process)
     all {
-      if (isMember) group.members != Set(process) else isInNoGroup,
+      if (isMember) group.members != Set(process) else canJoin(membersBefore, process),
       canChangeMembers(id),
-      replaceGroup(id, { ...group, members: newMembers }),
+      replaceGroup(id, { ...group, members: membersOf(membersAfter, id) }),
     }
   }
 }

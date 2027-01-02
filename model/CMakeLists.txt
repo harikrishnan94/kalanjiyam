@@ -55,8 +55,9 @@ macro(add_state_check file module result)
   add_promise_check(${module}.states ${file} ${module} allPromisesHold ${result})
 endmacro()
 
-# The layers. Each one is proved alone, in the file with its name and _promises.
-# promises.qnt is about all of them together.
+# The layers. Each one is proved alone, in the file with its name and _promises. The files
+# with _refinement compare a real model with its simple one.
+# promises.qnt is about all layers together.
 add_examples(store_test.qnt store_test)
 add_state_check(store_promises.qnt store_clients ok)
 add_state_check(store_promises.qnt store_keys ok)
@@ -68,8 +69,10 @@ add_state_check(tree_promises.qnt tree_processes ok)
 add_state_check(tree_promises.qnt tree_five ok)
 add_state_check(tree_promises.qnt tree_all ok)
 add_state_check(tree_promises.qnt tree_groups ok)
-add_state_check(tree_promises.qnt tree_table_shards ok)
-add_state_check(tree_promises.qnt tree_table_levels ok)
+add_state_check(tree_refinement.qnt tree_table_five ok)
+add_state_check(tree_refinement.qnt tree_table_all ok)
+add_state_check(tree_refinement.qnt tree_table_shards ok)
+add_state_check(tree_refinement.qnt tree_table_levels ok)
 add_promise_check(tree_ends.moves_end tree_promises.qnt tree_ends everyMoveEnds ok)
 add_promise_check(
   tree_ends.members_can_change tree_promises.qnt tree_ends
@@ -87,6 +90,13 @@ add_state_check(transaction_promises.qnt transaction_leaders ok)
 add_state_check(transaction_promises.qnt transaction_splits ok)
 add_state_check(transaction_promises.qnt transaction_levels ok)
 add_state_check(transaction_promises.qnt transaction_shards ok)
+add_state_check(transaction_refinement.qnt refinement_clients ok)
+add_state_check(transaction_refinement.qnt refinement_give_up ok)
+add_state_check(transaction_refinement.qnt refinement_moves ok)
+add_state_check(transaction_refinement.qnt refinement_leaders ok)
+add_state_check(transaction_refinement.qnt refinement_splits ok)
+add_state_check(transaction_refinement.qnt refinement_levels ok)
+add_state_check(transaction_refinement.qnt refinement_shards ok)
 add_state_check(messages_promises.qnt messages_groups ok)
 add_state_check(messages_promises.qnt messages_keys ok)
 add_state_check(messages_promises.qnt messages_moves ok)

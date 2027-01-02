@@ -48,6 +48,9 @@ module pezhai {
   pure def rangeContains(outer: KeyRange, inner: KeyRange): bool =
     outer.begin <= inner.begin and inner.end <= outer.end
 
+  pure def rangesShareNoKey(one: KeyRange, other: KeyRange): bool =
+    one.end <= other.begin or other.end <= one.begin
+
   // All keys that can be in this range, also those that have no value.
   pure def keysInRange(keyRange: KeyRange): Set[Key] = keyRange.begin.to(keyRange.end - 1)
 

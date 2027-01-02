@@ -1,7 +1,8 @@
 // JOINING: how a process joins a group, and never two groups.
 //
-// Real model. joining_promises.qnt proves that no process is ever in two groups.
-// route.qnt takes this as true.
+// Real model. members.qnt is the contract with its callers, such as route.qnt.
+// joining_promises.qnt proves that the groups and processes here keep it, and that no
+// process is ever in two groups.
 //
 // THE STORY
 //
@@ -118,6 +119,7 @@ module joining {
     val withInvitation = { ...group, openInvitation: invitationNumber,
       invitationCounter: invitationNumber }
     all {
+      // This only saves messages. A process in this group would ignore the invitation.
       not(group.members.keys().contains(process)),
       groupActs(id, withInvitation, Set(InviteProcess(
         { from: id, process: process, invitationNumber: invitationNumber }))),
@@ -127,6 +129,8 @@ module joining {
   // WHO    any group
   // WHAT   removes one of its processes, and tells it that it is free
   // WHEN   always. route.qnt says when a real group does this.
+  // NOTE   ReleaseProcess only saves time here. If it gets lost, the process sends its
+  //        answer again, and then the group says it again.
   action groupRemovesProcess(id: int, process: int): bool = {
     val group = groups.get(id)
     val remaining = group.members.keys().exclude(Set(process))
@@ -167,34 +171,37 @@ module joining {
   }
 
   // WHO    a group gets AcceptInvitation
-  // WHAT   one of three things:
-  //        - It adds the process.
-  //        - It withdraws the invitation, and releases the process. From now on, the
-  //          invitation no longer holds. So the group cannot add the process for this
-  //          answer later.
-  //        - It releases the process again, if the invitation no longer holds.
-  // WHEN   always. But if the process is in the group for this answer, the group says
-  //        nothing.
+  // WHAT   adds the process if it agrees. If not, it says no and releases the process.
+  // WHEN   always. But if the process is in the group for this answer, no step happens:
+  //        the group has nothing to say.
+  // NOTE   groupAgrees is the choice of the group. Its reasons are not here.
   action groupReceivesAcceptance(
-    message: { process: int, to: int, invitationNumber: int, answerNumber: int }
+    message: { process: int, to: int, invitationNumber: int, answerNumber: int },
+    groupAgrees: bool
   ): bool = {
     val group = groups.get(message.to)
     val invitationStillHolds = group.openInvitation == message.invitationNumber
     val isMember = group.members.keys().contains(message.process) and
       group.members.get(message.process) == message.answerNumber
-    val release =
-      ReleaseProcess({ process: message.process, answerNumber: message.answerNumber })
     val withProcess = { ...group, openInvitation: 0,
       members: group.members.put(message.process, message.answerNumber) }
+    val release =
+      ReleaseProcess({ process: message.process, answerNumber: message.answerNumber })
     any {
+      // Adds the process.
       all {
         invitationStillHolds,
+        groupAgrees,
         groupActs(message.to, withProcess, Set()),
       },
+      // Says no. From now on, the invitation no longer holds. So the group cannot add
+      // the process for this answer later.
       all {
         invitationStillHolds,
+        not(groupAgrees),
         groupActs(message.to, { ...group, openInvitation: 0 }, Set(release)),
       },
+      // Says again that the process is free, because a message can get lost.
       all {
         not(invitationStillHolds) and not(isMember),
         groupActs(message.to, group, Set(release)),
@@ -217,10 +224,11 @@ module joining {
 
   // ===== 6. THE NETWORK =====
 
-  // A message arrives. Here m is what is in the message.
-  action receiveMessage(message: Message): bool = match message {
+  // A message arrives. Here m is what is in the message. Only a group that gets
+  // AcceptInvitation has a choice. For all other messages, groupAgrees does not count.
+  action receiveMessage(message: Message, groupAgrees: bool): bool = match message {
     | InviteProcess(m) => processReceivesInvitation(m)
-    | AcceptInvitation(m) => groupReceivesAcceptance(m)
+    | AcceptInvitation(m) => groupReceivesAcceptance(m, groupAgrees)
     | ReleaseProcess(m) => processReceivesRelease(m)
   }
 

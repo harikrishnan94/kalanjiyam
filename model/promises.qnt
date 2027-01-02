@@ -1,19 +1,23 @@
 // PROMISES: the whole system acts like one store, and every client gets an answer.
 //
-// Proof for kalanjiyam.qnt. It shows that each step there is a step of the simple store
-// in store.qnt. store_promises.qnt proves what a client can rely on in that store. So all
-// of it is also true for the whole system.
+// Proof for kalanjiyam.qnt. It shows that the cluster keeps the contract in store.qnt.
+// store_promises.qnt proves what a client can rely on in that store. So all of it is also
+// true for the whole system.
 //
 // HOW THE PROOF WORKS
 //
-// The checker starts with one shard in group 1. Then it tries every order of all steps:
-// clients begin and commit, groups abort, and shards move, split, and merge. After each
-// step, it looks at all groups together as if they were one store (asSimpleStore), and
-// compares this with the store one step before (stateBefore):
+// The checker runs the cluster and one simple store side by side. Both get the same calls
+// from the clients. After each step, all groups together must look like the one store:
 //
-//   kalanjiyam.qnt    state  -- one step -->  next state
-//                       |                         |
-//   store.qnt       stateBefore  -- one step, or none? -->  asSimpleStore
+//   kalanjiyam.qnt    1 begins    2 begins    shard of 1 moves    2 commits
+//                        |           |               |                |
+//   store.qnt         1 begins    2 begins       1 aborts         2 commits
+//
+// The simple store has no shards. So when a shard moves, splits, or merges, all that it
+// does is to abort the transactions on this shard. Its contract allows this at any time.
+//
+// The cluster starts with one shard in group 1. Then the checker tries every order of all
+// steps: clients begin and commit, groups abort, and shards move, split, and merge.
 //
 // The sizes of the proofs are at the end.
 module promises {
@@ -39,225 +43,169 @@ module promises {
   // The content at the start: each key has the value "first".
   pure val FIRST_CONTENT = keysInRange(ALL_KEYS).mapBy(_ => "first")
 
-  // ===== 2. WHAT THE PROOF REMEMBERS =====
+  // ===== 2. THE SIMPLE STORE THAT RUNS BESIDE THE CLUSTER =====
 
-  // What all groups together looked like one step before.
-  var stateBefore: Store
+  var simpleStore: Store
 
-  // The request that a client has sent in the last step. The id is 0 if the last step was
-  // another one.
-  var lastRequestSent: { id: TransactionId, request: CommitRequest }
-  pure val NOTHING_SENT = { id: 0, request: NO_REQUEST }
+  // ===== 3. HOW THE CLUSTER LOOKS FROM OUTSIDE =====
 
-  // ===== 3. HOW THE SYSTEM LOOKS FROM OUTSIDE =====
-
-  // All groups together, seen as the one simple store.
-  def asSimpleStore: Store = {
-    val allGroups = groups.keys().map(groupId => groups.get(groupId))
-    // The content of each shard, from the group that has it now.
-    val shardContents = owners.keys().map(shard => {
-      val group = groups.get(owners.get(shard).currentGroup)
-      contentInRange(group.content, shard)
-    })
+  // All groups together, seen as one store. Each group has only the content of its
+  // shards, and contentOnItsWay has the rest.
+  def clusterFromOutside: Store = {
+    val stores = groups.keys().map(groupId => groups.get(groupId).store)
+    val shardsOnTheirWay = contentOnItsWay.keys()
     {
-      content: mergeContents(shardContents),
+      content: mergeContents(stores.map(each => each.content)
+        .union(shardsOnTheirWay.map(shard => contentOnItsWay.get(shard)))),
       // Goes through all groups, and collects their running transactions in one map.
-      runningTransactions: allGroups.fold(Map(), (merged, group) =>
-        mergeMaps(merged, group.runningTransactions)),
-      committedIds: allGroups.map(group => group.committedIds).flatten(),
-      abortedIds: allGroups.map(group => group.abortedIds).flatten(),
+      runningTransactions: stores.fold(Map(), (merged, each) =>
+        mergeMaps(merged, each.runningTransactions)),
+      committedIds: stores.map(each => each.committedIds).flatten(),
+      abortedIds: stores.map(each => each.abortedIds).flatten(),
     }
   }
 
   // ===== 4. THE PROMISES: true in every state =====
 
-  // No write gets lost or comes back, and no client can tell that there are shards.
-  val everyStepIsAStoreStep = isAllowedStoreStep(stateBefore, asSimpleStore)
+  // No client can tell the cluster from one store. So no write gets lost or comes back.
+  val looksLikeOneStore = clusterFromOutside == simpleStore
 
   // So there is always exactly one place to look for a key.
   val everyKeyIsInExactlyOneShard = keysInRange(ALL_KEYS).forall(key =>
     owners.keys().filter(shard => rangeHasKey(shard, key)).size() == 1)
 
-  // While a shard is on its way, neither of its two groups has a transaction on it. So
-  // its content stays as it is, and the new group can take its time to copy it.
-  val noTransactionUsesMovingShard = {
-    val movingShards = owners.keys().exclude(shardsInService(owners))
-    movingShards.forall(shard => {
-      val bothGroups = Set(owners.get(shard).currentGroup, owners.get(shard).nextGroup)
-      bothGroups.forall(groupId => noTransactionUsesRange(groups.get(groupId), shard))
-    })
-  }
-
-  // The group gets what the client has sent, and nothing else. everyStepIsAStoreStep
-  // shows that this stays so until the transaction commits.
-  val requestsArriveAsSent = {
-    val id = lastRequestSent.id
-    id == 0 or asSimpleStore.runningTransactions.get(id).commitRequest ==
-      lastRequestSent.request
+  // The table of the owners is right: each group has the shards that the table says, and
+  // no others. A shard on its way is in no group, and its content waits for the new one.
+  val groupsHaveTheirShards = and {
+    groups.keys().forall(groupId =>
+      groups.get(groupId).shards ==
+        shardsInService(owners).filter(shard => owners.get(shard).group == groupId)),
+    contentOnItsWay.keys() == owners.keys().exclude(shardsInService(owners)),
   }
 
   // A client can always learn the status of its transaction, and the answer is right.
-  val statusIsRight = groupOfTransaction.keys().forall(id => {
-    val isRunning = asSimpleStore.runningTransactions.keys().contains(id)
-    val isCommitted = asSimpleStore.committedIds.contains(id)
-    val isAborted = asSimpleStore.abortedIds.contains(id)
-    and {
-      (statusOf(id) == Running) == isRunning,
-      (statusOf(id) == Committed) == isCommitted,
-      (statusOf(id) == Aborted) == isAborted,
-    }
-  })
-
-  // isAllowedOwnersStep in owners.qnt is right for each of the four steps: it says yes if
-  // the step is possible now, and no if it is not. This does not try it with other
-  // tables. tree_promises.qnt relies on this check.
-  val ownersStepCheckIsExact = {
-    // The check says yes exactly if the step is possible, or if it changes nothing.
-    def checkIsRightFor(newOwners, isPossible) =
-      isAllowedOwnersStep(owners, newOwners) == (newOwners == owners or isPossible)
-    owners.keys().forall(shard => and {
-      checkIsRightFor(ownersAfterReceive(owners, shard), canReceiveShard(owners, shard)),
-      groups.keys().forall(newGroup => checkIsRightFor(
-        ownersAfterRelease(owners, shard, newGroup),
-        canReleaseShard(owners, shard, newGroup))),
-      keysInRange(shard).forall(key => checkIsRightFor(
-        ownersAfterSplit(owners, shard, key), canSplitShard(owners, shard, key))),
-      owners.keys().exclude(Set(shard)).forall(second => checkIsRightFor(
-        ownersAfterMerge(owners, shard, second), canMergeShards(owners, shard, second))),
-    })
-  }
+  val statusIsRight =
+    groupOfTransaction.keys().forall(id => statusOf(id) == statusIn(simpleStore, id))
 
   val allPromisesHold = and {
-    everyStepIsAStoreStep, everyKeyIsInExactlyOneShard, noTransactionUsesMovingShard,
-    requestsArriveAsSent, statusIsRight, ownersStepCheckIsExact,
+    looksLikeOneStore, everyKeyIsInExactlyOneShard, groupsHaveTheirShards, statusIsRight,
   }
 
   // ===== 5. THE PROMISE ABOUT THE END: no client waits forever =====
 
   // Every client can begin its transaction at some time, and then it gets an answer: the
-  // transaction commits or aborts. Or it can only abort, because something that it
-  // depends on has changed. Meanwhile, the shards can move, split, and merge all the
-  // time.
+  // transaction is committed or aborted. Meanwhile, the shards can move, split, and merge
+  // all the time.
   //
-  // This takes as true that each client begins, and asks to commit at some time. It also
-  // takes as true that each move ends, as tree_promises.qnt and messages_promises.qnt
-  // show. It does not take as true that anything aborts. So a store that could commit,
-  // but waits for a timeout, does not pass. A transaction that can only abort counts as
-  // answered, because the real group aborts it at once.
+  // This takes as true that each client begins, and asks to commit at some time, and that
+  // a group then finishes the call. The checker picks what the client asks for. So this
+  // does not show that a group finishes every kind of request.
+  //
+  // It also takes as true that each move ends, as tree_promises.qnt and
+  // messages_promises.qnt show. This includes the moves of the shards above, which can
+  // hold up a caller too. It does not take as true that anything aborts without a call.
   //
   // strongFair(a, variables) means: if step a is possible again and again, and changes
   // one of these variables, then it happens at some time. Without this, the checker could
   // let a client or a shard wait forever.
   temporal everyClientGetsAnAnswer = and {
-    strongFair(all { rememberStateBefore, nextClientBegins },
-      (owners, groups, groupOfTransaction)),
+    strongFair(nextClientBegins, (owners, groups, groupOfTransaction)),
     keysInRange(ALL_KEYS).forall(key =>
-      strongFair(all { rememberStateBefore, movingShardArrives(key) },
-        (owners, groups, groupOfTransaction))),
+      strongFair(movingShardArrives(key), (owners, groups, groupOfTransaction))),
     1.to(CLIENT_COUNT).forall(id =>
-      strongFair(transactionGoesOn(id), (owners, groups, groupOfTransaction))),
+      strongFair(clientCommits(id), (owners, groups, groupOfTransaction))),
   } implies 1.to(CLIENT_COUNT).forall(id => eventually(and {
     groupOfTransaction.keys().contains(id),
-    statusOf(id) != Running or canOnlyAbort(id),
+    statusOf(id) != Running,
   }))
 
-  // The client has asked to commit, but a watched range has changed.
-  def canOnlyAbort(id: TransactionId): bool = {
-    val request = asSimpleStore.runningTransactions.get(id).commitRequest
-    request != NO_REQUEST and not(canCommit(asSimpleStore, id))
-  }
-
-  // ===== 6. THE STEPS THAT THE CHECKER TRIES =====
+  // ===== 6. THE STEPS: the cluster and the store side by side =====
 
   // The first group has all keys in one shard. Every other start comes from this one.
   action start = all {
-    owners' = Map(ALL_KEYS -> { currentGroup: 1, nextGroup: 1 }),
+    owners' = Map(ALL_KEYS -> { group: 1, isOnItsWay: false }),
     groups' = 1.to(GROUP_COUNT).mapBy(groupId =>
-      newStore(if (groupId == 1) FIRST_CONTENT else Map())),
+      if (groupId == 1) { shards: Set(ALL_KEYS), store: newStore(FIRST_CONTENT) }
+      else { shards: Set(), store: newStore(Map()) }),
+    contentOnItsWay' = Map(),
     groupOfTransaction' = Map(),
-    stateBefore' = newStore(FIRST_CONTENT),
-    lastRequestSent' = NOTHING_SENT,
+    simpleStore' = newStore(FIRST_CONTENT),
   }
 
   // One step: any one of these happens.
   action step = any {
+    nextClientBegins,
     {
       nondet id = groupOfTransaction.keys().oneOf()
-      transactionGoesOn(id)
-    },
-    all {
-      rememberStateBefore,
       any {
-        nextClientBegins,
-        {
-          nondet id = groupOfTransaction.keys().oneOf()
-          groupAbortsTransaction(id)
+        clientCommits(id),
+        all {
+          groupAbortsTransaction(id),
+          simpleStore' = storeAfterAbort(simpleStore, Set(id)),
         },
-        {
-          nondet key = keysInRange(ALL_KEYS).oneOf()
-          movingShardArrives(key)
-        },
-        shardChanges,
-      },
+      }
     },
+    {
+      nondet key = keysInRange(ALL_KEYS).oneOf()
+      movingShardArrives(key)
+    },
+    shardChanges,
   }
 
-  // Part of each step in which no client sends a request.
-  action rememberStateBefore =
-    all { stateBefore' = asSimpleStore, lastRequestSent' = NOTHING_SENT }
-
-  // Which client begins first makes no difference. So they begin in their order.
+  // Which client begins first makes no difference. So they begin in their order. This
+  // also tries ids that are not new, to show that nobody can use an id twice.
   action nextClientBegins = {
-    val id = groupOfTransaction.keys().size() + 1
+    nondet id = 1.to(groupOfTransaction.keys().size() + 1).oneOf()
     all {
       id <= CLIENT_COUNT,
       {
         nondet key = WANTED_KEYS.get(id).oneOf()
-        clientBeginsTransaction(id, key)
+        nondet shard = owners.keys().filter(each => rangeHasKey(each, key)).oneOf()
+        all {
+          clientBeginsTransaction(id, key),
+          simpleStore' = storeAfterBegin(simpleStore, id, shard),
+        }
       },
     }
   }
 
-  // The client asks to commit, or the group commits its transaction.
-  action transactionGoesOn(id: TransactionId): bool = all {
-    groupOfTransaction.keys().contains(id),
-    statusOf(id) == Running,
-    stateBefore' = asSimpleStore,
-    any {
-      {
-        nondet request = possibleRequests(ALL_KEYS, VALUE_OF_CLIENT.get(id)).oneOf()
-        all {
-          clientRequestsCommit(id, request),
-          lastRequestSent' = { id: id, request: request },
-        }
-      },
-      all { groupCommitsTransaction(id), lastRequestSent' = NOTHING_SENT },
-    },
+  action clientCommits(id: TransactionId): bool = {
+    nondet request = possibleRequests(ALL_KEYS, VALUE_OF_CLIENT.get(id)).oneOf()
+    all {
+      groupOfTransaction.keys().contains(id),
+      clientCommitsTransaction(id, request),
+      simpleStore' = storeAfterCommit(simpleStore, id, request),
+    }
   }
 
   // The new group receives the shard with this key, if the shard is on its way.
   action movingShardArrives(key: Key): bool = {
     nondet shard = owners.keys().filter(candidate => rangeHasKey(candidate, key)).oneOf()
-    newGroupReceivesShard(shard)
+    all { newGroupReceivesShard(shard), simpleStore' = simpleStore }
   }
 
   // A shard starts to move, splits, or merges.
   action shardChanges = {
     nondet shard = owners.keys().oneOf()
+    nondet second = owners.keys().oneOf()
     any {
       {
         nondet newGroup = groups.keys().oneOf()
-        oldGroupReleasesShard(shard, newGroup)
+        all { oldGroupReleasesShard(shard, newGroup), storeAbortsAllOn(Set(shard)) }
       },
       {
         nondet key = keysInRange(shard).oneOf()
-        groupSplitsShard(shard, key)
+        all { groupSplitsShard(shard, key), storeAbortsAllOn(Set(shard)) }
       },
-      {
-        nondet second = owners.keys().oneOf()
-        groupMergesShards(shard, second)
-      },
+      all { groupMergesShards(shard, second), storeAbortsAllOn(Set(shard, second)) },
     }
+  }
+
+  // The simple store aborts all transactions on these shards.
+  action storeAbortsAllOn(shards: Set[KeyRange]): bool = {
+    val running = simpleStore.runningTransactions
+    simpleStore' = storeAfterAbort(simpleStore,
+      running.keys().filter(id => shards.contains(running.get(id).allowedRange)))
   }
 }
 

@@ -15,27 +15,30 @@ You do not need to know Quint or formal methods. Read in this order:
 
 After that, read the real model of any concern, in any order.
 
-## Simple and real models
+## Which file has what
 
-Most concerns have two models. The simple one says what others can rely on. The real one
-says how it works. A proof shows that the real one acts like the simple one. The simple
-models let you read each concern alone.
+The **simple model** of a concern is the contract with its callers. The **real model**
+says how it works, and the proofs show that it keeps this contract. The
+[write-model](../.agents/skills/write-model/SKILL.md) skill has the rules for both, and
+for the names in them. Each proof that compares the two says at its top how it does this.
 
 | Concern | Simple model | Real model | Proof |
 | --- | --- | --- | --- |
 | What a client sees | [store](store.qnt) | [kalanjiyam](kalanjiyam.qnt) | [promises](promises.qnt) |
 | One log for a group of processes | [log](log.qnt) | [raft](raft.qnt) | [raft_promises](raft_promises.qnt) |
-| Transactions of one group | [group](group.qnt) | [transaction](transaction.qnt) | [transaction_promises](transaction_promises.qnt) |
-| Which group has a shard, and how a caller finds it | [owners](owners.qnt) | [route](route.qnt), [search](search.qnt) | [tree_promises](tree_promises.qnt) |
+| Transactions of one group | [group](group.qnt) | [transaction](transaction.qnt) | [transaction_promises](transaction_promises.qnt), [transaction_refinement](transaction_refinement.qnt) |
+| Which group has a shard, and how a caller finds it | [owners](owners.qnt) | [route](route.qnt), [search](search.qnt) | [tree_promises](tree_promises.qnt), [tree_refinement](tree_refinement.qnt) |
 | How a shard moves, with messages only | [moves](moves.qnt) | [messages](messages.qnt) | [messages_promises](messages_promises.qnt) |
-| How a process joins a group | | [joining](joining.qnt) | [joining_promises](joining_promises.qnt) |
+| Which group a process is in, and how it joins | [members](members.qnt) | [joining](joining.qnt) | [joining_promises](joining_promises.qnt) |
 
-Five more files help:
+Six more files help:
 
 - [pezhai](pezhai.qnt) has the basic types.
 - [store_promises](store_promises.qnt) proves what a client can rely on.
 - [store_test](store_test.qnt) has examples.
 - [clients](clients.qnt) has the requests that the proofs try.
+- [transaction_steps](transaction_steps.qnt) has the steps that both proofs of the
+  transactions try.
 - [broken_rules.cmake](broken_rules.cmake) breaks one rule at a time, and checks that a
   proof notices it.
 
@@ -47,35 +50,33 @@ Five more files help:
 | group | A few processes that have the same data. A member is a process in the group. |
 | log, entry | The list of everything that a group has agreed on. Each item is an entry. |
 | replica | What one process has on its disk: its copy of the log, and the newest leader that it knows. |
-| committed | A majority of the group has the entry, so it cannot get lost. |
+| durable | A majority of the group has the entry on disk. So it cannot get lost, even if nobody has noticed this yet. |
+| visible | The leader has heard from a majority that the entry is durable. From now on, every new transaction sees it. |
+| committed | The write of the transaction is visible. Only now the client can hear this. |
 | term | The number of a leader. Each new leader has a higher one. |
 | shard | A range of keys. One group serves it. |
 | tree | The shards form a tree, like a B+ tree. Each group can have shards on any level. |
 | leaf shard | A shard on the lowest level. It has the keys and values of the clients. |
 | higher shard | A shard on any other level. It has only ROUTE entries. |
 | ROUTE entry | Says for one key which processes have the next lower shard with this key. |
-| caller | A client or a process that looks for a key. |
+| caller | Whoever calls the part that a file is about. For the tree, this is a client or a process that looks for a key. |
 | snapshot | The content when a transaction began. All its reads see this. |
 | watched range | Keys that must not change before the transaction commits. |
 
-A shard moves in four steps, and each step has the same name in all files:
+A write goes through four steps. Each one is atomic, and the leader can fail between any
+two of them:
+
+1. **In the log**: the leader has added the write. A new leader can still lose it.
+2. **Durable**: a majority has it on disk. It never gets lost.
+3. **Visible**: the leader knows this. New transactions see the whole write.
+4. **Answered**: the client hears that its transaction is committed.
+
+A shard moves in four steps too, and each step has the same name in all files:
 
 1. **Release**: the old group stops serving the shard. Callers must wait now.
 2. **Receive**: the new group has copied the content, and serves the shard.
 3. **Update the ROUTE entries**: they name the new group.
 4. **Delete the old copy**: the old group forgets the shard.
-
-## Names
-
-| A name like this | is |
-| --- | --- |
-| `leaderAppendsEntry` | an action: who does what |
-| `isRealLeader`, `canCommit` | a question with the answer yes or no |
-| `storeAfterCommit` | the new state after a step |
-| `isAllowedStoreStep` | a check that compares two states |
-| `readsShowOneMoment` | a promise |
-| `committedCount`, `leaderTerm` | a number |
-| `NO_REQUEST`, `CLIENT_COUNT` | a fixed value, or a size that a proof sets |
 
 ## How a proof works
 
@@ -84,11 +85,6 @@ then `step` again and again, in every possible way. After each step, it checks
 `allPromisesHold`. If this is false, the checker shows the steps that led there. A promise
 with the word `temporal` is about a whole run, so it is not in `allPromisesHold`. The
 checker gets it separately.
-
-Most proofs compare a real model with its simple one. They remember the state before the
-last step, and ask whether the simple model could have done the same step.
-[store_promises.qnt](store_promises.qnt) is different, because nothing simpler stands
-behind the store. So it keeps a history of all commits, and compares the store with it.
 
 The end of each proof file sets the numbers of clients, keys, groups, and processes. The
 checker tries every order of all steps for these numbers. So a proof shows that nothing
@@ -132,12 +128,14 @@ function changes its arguments: `m.put(k, v)` returns a new map, and `m` stays a
 | Quint | C++ |
 | --- | --- |
 | `{ term: int }` | A struct with a field `term`. |
+| `{ term: 3, id: 1 }` | A value of such a struct. With `name: value` inside, the braces are a struct and not a block, also after `if (c)`. |
 | `{ ...old, term: 3 }` | A copy of the struct `old`, in which only `term` is different. |
 | `type T = A \| B(int)` | A `std::variant`, or an `enum class` if no case has data. |
 | `match m { \| B(x) => f }` | `std::visit` on such a variant. |
 | `Log[entry]`, `a -> b` | A type name in lower case is a template parameter: `Log<Entry>`. |
 | `const X` | A template parameter of the module. A proof sets it. |
 | `import m(N = 4).*` | Uses the module `m` with `N` set to 4. |
+| `export m.*` | Whoever imports this module also gets the names of `m`. |
 
 **Sets**, like `std::set`
 

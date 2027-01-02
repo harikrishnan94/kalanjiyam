@@ -1,7 +1,9 @@
 // STORE: what a client sees.
 //
-// Simple model. It is the promise of Kalanjiyam to its clients. store_promises.qnt proves
-// what a client can rely on here. The big model in kalanjiyam.qnt acts like this store.
+// Simple model. It is the contract of Kalanjiyam with its clients. For each call, it says
+// what must be true before, and what is true after. It does not say how this is done.
+// store_promises.qnt proves what a client can rely on here. promises.qnt proves that the
+// whole cluster in kalanjiyam.qnt keeps this contract.
 //
 // THE STORY
 //
@@ -11,37 +13,29 @@
 //      This is its snapshot.
 //   2. It asks to commit. The request has a batch of writes, and the ranges that must not
 //      have changed since the snapshot. These are its watched ranges.
-//   3. It can commit if each watched range has the same keys and values as in the
-//      snapshot. Then its whole batch is written at once. If one differs, it cannot
-//      commit. A transaction that aborts writes nothing.
+//   3. If each watched range has the same keys and values as in the snapshot, the whole
+//      batch is written at once, and the transaction is committed. If one differs, it is
+//      aborted. A transaction that aborts writes nothing.
 //
 // For example, two transactions read key 1, watch it, and want to change it. The first
-// one commits a new value. Now the second one cannot commit, so it aborts.
+// one commits a new value. When the second one asks to commit, it is aborted.
 //
-// A transaction can also abort at any time for a reason that has nothing to do with the
-// client: a new leader, a shard that moves, or a timeout. And no step has to happen. So a
-// client can wait for any time, for example while a shard moves. If it gets no answer, it
-// can ask for the status of its transaction later.
+// WHAT HAPPENS WITHOUT A CALL
 //
-// The store leaves out processes, copies, and the moves of shards. A client notices
-// shards in one way only: a transaction can use the keys of one shard, and no others. The
-// store commits one transaction after the other, because the real store must look like
-// that.
+// A running transaction can abort at any time, for a reason that has nothing to do with
+// the client: a new leader, a shard that moves, or a timeout. A client can also wait for
+// its answer for any time, or get none. Then it asks for the status later.
 //
-// HOW OTHER FILES USE THIS
+// WHAT IS NOT HERE
 //
-// A proof shows that a more real model acts like this store. It looks at each step of the
-// real model, and calls isAllowedStoreStep with the store before and after it. The answer
-// must be yes. Many real steps change nothing here, and that is allowed too. If one real
-// step is several steps here, the proof must check them one by one.
-//
-// This check has two limits. It finds wrong steps, but it does not notice if nothing
-// happens at all. And it sees only the store. So each proof must show by itself that a
-// request arrives as the client has sent it, and that a read gets the right answer.
+// Only what a client can see through some call is here. So there are no processes, no
+// copies, and no moves of shards. There is also no time between the request to commit and
+// the commit itself: in between, a client can see only that the transaction still runs. A
+// client notices shards in one way: a transaction can use the keys of one shard only.
 module store {
   import pezhai.* from "./pezhai"
 
-  // ===== 1. WHAT THE DATA LOOKS LIKE =====
+  // ===== 1. WHAT A CLIENT CAN SEE =====
 
   type TransactionId = int
 
@@ -51,27 +45,21 @@ module store {
     // The transaction depends on these ranges. They must still be as in its snapshot.
     watchedRanges: Set[KeyRange],
   }
-  // No request yet. It looks like a request that writes nothing and watches nothing. So a
-  // client cannot send such a request. It would have no effect anyway.
-  pure val NO_REQUEST: CommitRequest = { batch: EMPTY_BATCH, watchedRanges: Set() }
 
+  // A transaction that runs.
   type Transaction = {
-    // The transaction can use only keys in this range. In the big model, it is the shard
-    // with the key that the client wants.
+    // It can use only keys in this range. In the cluster, this is the shard with the key
+    // that the client wants.
     allowedRange: KeyRange,
-    // The content of this range when the transaction began. All its reads see this. A
-    // read changes nothing, so reads are not steps of this model.
+    // The content of this range when the transaction began. All its reads see this.
     snapshot: KeyValues,
-    // NO_REQUEST until the client asks to commit.
-    commitRequest: CommitRequest,
   }
 
   type Store = {
     content: KeyValues,
     // These have begun, and have not ended.
     runningTransactions: TransactionId -> Transaction,
-    // These have ended. A client can always ask whether its transaction is here. An id
-    // that is in one of these two sets stays there.
+    // These have ended. An id that is in one of these two sets stays there.
     committedIds: Set[TransactionId],
     abortedIds: Set[TransactionId],
   }
@@ -84,7 +72,62 @@ module store {
     abortedIds: Set(),
   }
 
-  // ===== 2. QUESTIONS: these change nothing =====
+  // ===== 2. THE CALLS =====
+  //
+  // Each call has a function that takes the store before the call, and returns the store
+  // after it. If what it needs is not true, the store refuses it, and nothing changes.
+
+  // --- STATUS ---
+  //
+  // BEFORE  The transaction has begun. Otherwise, the client does not have its id.
+  // AFTER   Nothing changes. The client learns what became of the transaction. A real
+  //         store can forget an old one. Then it must say so, and not guess.
+
+  type Status = NeverBegan | Running | Committed | Aborted
+
+  pure def statusIn(store: Store, id: TransactionId): Status =
+    if (store.runningTransactions.keys().contains(id)) Running
+    else if (store.committedIds.contains(id)) Committed
+    else if (store.abortedIds.contains(id)) Aborted
+    else NeverBegan
+
+  // --- BEGIN ---
+  //
+  // BEFORE  No transaction with this id has ever begun.
+  // AFTER   The transaction runs, and its snapshot is the content of this moment.
+
+  pure def canBegin(store: Store, id: TransactionId): bool =
+    statusIn(store, id) == NeverBegan
+
+  pure def storeAfterBegin(
+    store: Store, id: TransactionId, allowedRange: KeyRange
+  ): Store =
+    if (not(canBegin(store, id))) store
+    else {
+      val transaction = {
+        allowedRange: allowedRange,
+        snapshot: contentInRange(store.content, allowedRange),
+      }
+      { ...store, runningTransactions: store.runningTransactions.put(id, transaction) }
+    }
+
+  // --- READ ---
+  //
+  // BEFORE  The transaction runs.
+  // AFTER   Nothing changes. The client gets what it wants of this content.
+
+  pure def contentSeenBy(store: Store, id: TransactionId): KeyValues =
+    store.runningTransactions.get(id).snapshot
+
+  // --- COMMIT ---
+  //
+  // BEFORE  The transaction runs, and the request uses only keys that it may use.
+  // AFTER   If no watched range has changed, the whole batch is written at once, and the
+  //         transaction is committed. If one has changed, it is aborted.
+  //
+  // This compares values. So a range that changes and then changes back counts as
+  // unchanged. A real store can compare versions instead. Then it aborts more often. It
+  // may do so, because a transaction can abort at any time.
 
   // Whether the request writes and watches only keys in this range.
   pure def requestStaysInRange(request: CommitRequest, allowedRange: KeyRange): bool = {
@@ -94,117 +137,46 @@ module store {
     usedRanges.forall(keyRange => rangeContains(allowedRange, keyRange))
   }
 
-  // A transaction can ask to commit only once, only for keys that it may use, and not
-  // with an empty request. The id must be one of a running transaction.
-  pure def canRequestCommit(
+  // Whether the client may ask to commit. It can still be aborted then, see above.
+  pure def canCommit(
     store: Store, id: TransactionId, request: CommitRequest
-  ): bool = {
-    val transaction = store.runningTransactions.get(id)
-    and {
-      transaction.commitRequest == NO_REQUEST,
-      request != NO_REQUEST,
-      requestStaysInRange(request, transaction.allowedRange),
-    }
+  ): bool = and {
+    statusIn(store, id) == Running,
+    requestStaysInRange(request, store.runningTransactions.get(id).allowedRange),
   }
 
-  // Whether the transaction can commit now. The client must have asked for it, and each
-  // watched range must have the same keys and values as in the snapshot. If it watches
-  // all that it has read, then it has the same effect as if it ran now, alone.
-  //
-  // This compares values. So a range that changes and then changes back counts as
-  // unchanged. A real store can compare versions instead. Then it aborts more often, and
-  // that is always allowed.
-  //
-  // If a watched range differs when the client asks to commit, the real store aborts the
-  // transaction at once. Here it can stay for some time. This allows more than the real
-  // store does, so it is safe.
-  pure def canCommit(store: Store, id: TransactionId): bool = {
-    val transaction = store.runningTransactions.get(id)
-    and {
-      transaction.commitRequest != NO_REQUEST,
-      transaction.commitRequest.watchedRanges.forall(keyRange =>
-        rangeIsUnchanged(keyRange, transaction.snapshot, store.content)),
-    }
-  }
-
-  // The running transactions without these ones.
-  pure def runningWithout(
-    store: Store, ids: Set[TransactionId]
-  ): TransactionId -> Transaction = {
-    val remainingIds = store.runningTransactions.keys().exclude(ids)
-    remainingIds.mapBy(id => store.runningTransactions.get(id))
-  }
-
-  // ===== 3. THE STEPS: each one takes the old store and returns the new one =====
-
-  // A transaction begins, and gets its snapshot.
-  pure def storeAfterBegin(
-    store: Store, id: TransactionId, allowedRange: KeyRange
-  ): Store = {
-    val newTransaction = {
-      allowedRange: allowedRange,
-      snapshot: contentInRange(store.content, allowedRange),
-      commitRequest: NO_REQUEST,
-    }
-    { ...store, runningTransactions: store.runningTransactions.put(id, newTransaction) }
-  }
-
-  // The client asks to commit. Nothing is written yet.
-  pure def storeAfterRequest(
+  pure def storeAfterCommit(
     store: Store, id: TransactionId, request: CommitRequest
-  ): Store = {
-    val transaction = store.runningTransactions.get(id)
-    val withRequest = { ...transaction, commitRequest: request }
-    { ...store, runningTransactions: store.runningTransactions.set(id, withRequest) }
-  }
-
-  // The transaction commits, and its whole batch is written at once.
-  pure def storeAfterCommit(store: Store, id: TransactionId): Store = {
-    val batch = store.runningTransactions.get(id).commitRequest.batch
-    {
-      content: contentAfterBatch(store.content, batch),
-      runningTransactions: runningWithout(store, Set(id)),
-      committedIds: store.committedIds.union(Set(id)),
-      abortedIds: store.abortedIds,
+  ): Store =
+    if (not(canCommit(store, id, request))) store
+    else {
+      val snapshot = store.runningTransactions.get(id).snapshot
+      val nothingHasChanged = request.watchedRanges.forall(watched =>
+        rangeIsUnchanged(watched, snapshot, store.content))
+      if (nothingHasChanged) {
+        content: contentAfterBatch(store.content, request.batch),
+        runningTransactions: mapWithoutKey(store.runningTransactions, id),
+        committedIds: store.committedIds.union(Set(id)),
+        abortedIds: store.abortedIds,
+      }
+      else storeAfterAbort(store, Set(id))
     }
-  }
 
-  // These transactions abort. This can happen to any transaction at any time, also to one
-  // that could commit.
+  // --- ABORT ---
+  //
+  // This happens if a client gives up. It can also happen at any time without a call, and
+  // for many transactions at once.
+  //
+  // AFTER   Those of these transactions that were running are aborted. The content is the
+  //         same.
+
   pure def storeAfterAbort(store: Store, ids: Set[TransactionId]): Store = {
-    ...store,
-    runningTransactions: runningWithout(store, ids),
-    abortedIds: store.abortedIds.union(ids),
-  }
-
-  // ===== 4. WHICH STEPS ARE ALLOWED =====
-
-  // Whether the new state is the old one after one step of this file, or the same state.
-  //
-  // Nobody says which step it was. So each part of the "or" tries one kind of step. It
-  // takes the id and the request from the new state, does this step on the old state, and
-  // compares the result with the new state.
-  pure def isAllowedStoreStep(old: Store, new: Store): bool = {
-    val oldIds = old.runningTransactions.keys()
-    val newIds = new.runningTransactions.keys()
-    val endedIds = old.committedIds.union(old.abortedIds)
-    or {
-      new == old,
-      // One transaction begins. Its id was never used before.
-      newIds.exclude(oldIds).exists(id => and {
-        not(endedIds.contains(id)),
-        new == storeAfterBegin(old, id, new.runningTransactions.get(id).allowedRange),
-      }),
-      // One transaction asks to commit.
-      oldIds.intersect(newIds).exists(id => {
-        val request = new.runningTransactions.get(id).commitRequest
-        canRequestCommit(old, id, request) and new == storeAfterRequest(old, id, request)
-      }),
-      // One transaction commits.
-      oldIds.exists(id => canCommit(old, id) and new == storeAfterCommit(old, id)),
-      // Any number of transactions abort at once, for example when a new leader comes.
-      // These are the ids that no longer run.
-      new == storeAfterAbort(old, oldIds.exclude(newIds)),
+    val runningIds = store.runningTransactions.keys()
+    {
+      ...store,
+      runningTransactions:
+        runningIds.exclude(ids).mapBy(id => store.runningTransactions.get(id)),
+      abortedIds: store.abortedIds.union(runningIds.intersect(ids)),
     }
   }
 }

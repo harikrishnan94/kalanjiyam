@@ -1,6 +1,7 @@
 // TRANSACTION: how one process group runs transactions on its log.
 //
-// Real model. transaction_promises.qnt proves that it acts like the simple group in
+// Real model. Two proofs are about it. transaction_promises.qnt proves seven promises for
+// its transactions. transaction_refinement.qnt proves that it keeps the contract in
 // group.qnt. The log in it is the simple one in log.qnt. So there are no processes and no
 // replicas here.
 //
@@ -13,20 +14,35 @@
 //   begins transaction 7          keeps its snapshot           [A, B]
 //   sends the write of 7          checks the watched ranges    [A, B, write of 7]
 //                                 waits for a majority
-//   learns that 7 is committed    the entry is committed       [A, B, write of 7]
+//   learns that 7 is committed    the entry is visible         [A, B, write of 7]
+//
+// A write goes through four steps. Each one is atomic: it happens for the whole write at
+// one moment. The leader can fail between any two of them.
+//
+//   1. in the log    clientSendsWrite. Nobody else sees the write. If the leader fails
+//                    now, the write can get lost, and then the transaction is aborted.
+//   2. durable       nextEntryBecomesDurable. A majority has the write on disk, and maybe
+//                    nobody has noticed it. From now on, it never gets lost.
+//   3. visible       nextEntryBecomesVisible. The leader has heard from a majority. Every
+//                    transaction that begins from now on sees the whole write.
+//   4. answered      The client hears that the transaction is committed. This is only a
+//                    question about the state: isCommitted. It can come at any time after
+//                    step 3, or never, if the message gets lost. Then the client asks.
 //
 // A new leader does not know the transactions of the last one, so they abort. But if the
-// log still has the write, then the transaction commits.
+// log still has the write, then the transaction commits. If the write was durable, this
+// is always so.
 //
 // The group also changes its shards: it releases, receives, splits, and merges them.
 // These changes are entries of the same log. So each one has a clear place between the
-// writes, and it happens in one step: when its entry commits. Other groups learn of it
-// only then. The leader checks everything against its whole log, also against the entries
-// that still wait.
+// writes, and it goes through the same steps. It happens when its entry is visible. Other
+// groups learn of it only then. The leader checks everything against its whole log, also
+// against the entries that are not visible yet.
 //
 // Before the leader begins a transaction or tells a status, it must ask a majority
-// whether it is still the leader. It need not ask before it adds an entry, because the
-// entry of an old leader gets lost.
+// whether it is still the leader. A new leader must also make all durable entries visible
+// first, because it does not know which ones the last leader has made visible. No leader
+// needs to ask before it adds an entry, because the entry of an old leader gets lost.
 //
 // SHARDS HIGHER IN THE TREE
 //
@@ -121,10 +137,11 @@ module transaction {
 
   // --- Shards ---
 
-  // The group has this shard, and no change of it waits in the log. While a change waits,
-  // no transaction can begin on the shard, and the shard cannot be removed.
+  // The group has this shard, and no change of it waits in the log. While a change waits
+  // to get visible, no transaction can begin on the shard, and the shard cannot be
+  // removed.
   def isShardInService(shard: KeyRange): bool = and {
-    shardsAfterEntries(committedEntries(log)).contains(shard),
+    shardsAfterEntries(visibleEntries(log)).contains(shard),
     shardsAfterEntries(log.entries).contains(shard),
   }
 
@@ -133,19 +150,21 @@ module transaction {
   // wait, and isShardInService would say that it never left.
   def canAddShard(newShard: KeyRange): bool = {
     val presentShards =
-      shardsAfterEntries(log.entries).union(shardsAfterEntries(committedEntries(log)))
+      shardsAfterEntries(log.entries).union(shardsAfterEntries(visibleEntries(log)))
     presentShards.forall(shard =>
       keysInRange(shard).intersect(keysInRange(newShard)) == Set())
   }
 
   // --- The status of a transaction, as the leader tells it to a client ---
 
-  // If a transaction is not committed and not running, it is aborted.
+  // Its write is visible. If a transaction is not committed and not running, it is
+  // aborted.
   def isCommitted(id: TransactionId): bool =
-    logHasWriteOf(committedEntries(log), id)
+    logHasWriteOf(visibleEntries(log), id)
 
   // It can still commit, because its write waits in the log, or the client can still send
-  // it. Only the leader that has begun the transaction takes this write.
+  // it. Only the leader that has begun the transaction takes this write. A durable write
+  // that is not visible yet waits too: its client hears nothing until it is visible.
   def isRunning(id: TransactionId): bool = {
     val transaction = transactions.get(id)
     val itsLeaderStillLeads = transaction.leaderTerm == log.leaderTerm
@@ -163,26 +182,25 @@ module transaction {
   // --- What clients do ---
 
   // WHO    a client, at the leader of the group
-  // WHAT   begins a transaction on one shard, and the leader keeps its snapshot
+  // WHAT   begins a transaction on this shard, and the leader keeps its snapshot
   // WHEN   the shard is in service, and the id is new
-  // NOTE   The snapshot has no writes that still wait, because they can get lost. The id
-  //        must be new for the whole life of the group. A new leader does not know the
-  //        ids of older leaders. So a real id can have the term and a counter in it. It
-  //        can also have the group, because the client must ask this group for the
-  //        status.
-  action clientBeginsTransaction(id: TransactionId): bool = {
-    val committedShards = shardsAfterEntries(committedEntries(log))
-    nondet shard = committedShards.filter(each => isShardInService(each)).oneOf()
-    all {
-      not(transactions.keys().contains(id)),
-      transactions' = transactions.put(id, {
-        leaderTerm: log.leaderTerm,
-        shard: shard,
-        snapshot: contentInRange(contentAfterEntries(committedEntries(log)), shard),
-        canStillWrite: true,
-      }),
-      log' = log,
-    }
+  // NOTE   This reads the log. So the leader must first ask a majority whether it still
+  //        leads, see canReadLog in log.qnt.
+  //        The snapshot has all visible writes, and no others. The others can get lost,
+  //        or the leader does not know yet that they are durable. The id must be new for
+  //        the whole life of the group. A new leader does not know the ids of older
+  //        leaders. So a real id can have the term and a counter in it. It can also have
+  //        the group, because the client must ask this group for the status.
+  action clientBeginsTransaction(id: TransactionId, shard: KeyRange): bool = all {
+    not(transactions.keys().contains(id)),
+    isShardInService(shard),
+    transactions' = transactions.put(id, {
+      leaderTerm: log.leaderTerm,
+      shard: shard,
+      snapshot: contentInRange(contentAfterEntries(visibleEntries(log)), shard),
+      canStillWrite: true,
+    }),
+    log' = log,
   }
 
   // WHO    a client, at the leader that has begun its transaction
@@ -203,7 +221,6 @@ module transaction {
     }
     all {
       transaction.canStillWrite,
-      request != NO_REQUEST,
       requestStaysInRange(request, transaction.shard),
       transactions' = transactions.set(id, { ...transaction, canStillWrite: false }),
       log' =
@@ -213,7 +230,8 @@ module transaction {
     }
   }
 
-  // WHO    the client, or the leader if it has not heard from the client for too long
+  // WHO    the client that gives up, or the leader if it has not heard from the client
+  //        for too long
   // WHAT   ends the transaction, so that it can no longer write
   action transactionEndsWithoutWrite(id: TransactionId): bool = {
     val transaction = transactions.get(id)
@@ -317,20 +335,38 @@ module transaction {
 
   // --- What happens to the log ---
 
-  // log.qnt can also commit several entries at once, or commit some and then get a new
-  // leader. This is the same as these two steps in a row.
+  // In a real group, several entries can get durable or visible at once, also in the same
+  // step in which a new leader comes. This is the same as some of these three steps in a
+  // row.
 
-  // WHAT   A majority has the next entry that waits, so it is committed now.
-  action nextEntryCommits = {
-    val newCount = log.committedCount + 1
+  // WHAT   A majority has the next entry on disk, so it is durable now.
+  // NOTE   Nobody needs to notice this, so nothing else changes.
+  action nextEntryBecomesDurable = {
+    val newCount = log.durableCount + 1
     all {
-      canCommitUpTo(log, newCount),
-      log' = logAfterCommit(log, newCount),
+      canBeDurableUpTo(log, newCount),
+      log' = logAfterDurableUpTo(log, newCount),
       transactions' = transactions,
     }
   }
 
-  // WHAT   A new leader comes. All entries that waited are lost.
+  // WHO    the leader
+  // WHAT   makes the next entry visible. If it is a write, its transaction is committed.
+  // WHEN   the entry is durable, and the leader has heard this from a majority
+  action nextEntryBecomesVisible = {
+    val newCount = log.visibleCount + 1
+    all {
+      canBeVisibleUpTo(log, newCount),
+      log' = logAfterVisibleUpTo(log, newCount),
+      transactions' = transactions,
+    }
+  }
+
+  // WHAT   A new leader comes. All entries that are not durable are lost.
+  // NOTE   The new leader has every durable entry, also those that the last leader has
+  //        not noticed. It makes them visible with the step above. A real one does this
+  //        before its first answer. Here it can also begin transactions earlier, and even
+  //        then all promises hold.
   action newLeaderStarts = all {
     log' = logAfterLeaderChange(log),
     transactions' = transactions,

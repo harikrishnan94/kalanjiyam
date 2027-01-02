@@ -5,7 +5,7 @@
 //
 // THE STORY
 //
-// The first module, store_test, runs three short scenes with fixed steps. After it come
+// The first module, store_test, runs four short scenes with fixed steps. After it come
 // four small applications: doctors on call, an item that moves, a queue of jobs, and a
 // table that is dropped. The module any_clients has what they share. The checker tries
 // every order of their steps.
@@ -24,8 +24,8 @@ module store_test {
   import store.* from "./store"
 
   // Transactions 1 and 2 both begin when key 1 has the value "a". Then both ask to change
-  // it, and transaction 1 commits.
-  pure def storeAfterFirstCommits(watchedRanges: Set[KeyRange]): Store = {
+  // it, first transaction 1 and then transaction 2.
+  pure def storeAfterBothCommit(watchedRanges: Set[KeyRange]): Store = {
     val firstRequest =
       { batch: batchThatPuts(Map(1 -> "b")), watchedRanges: watchedRanges }
     val secondRequest =
@@ -33,28 +33,24 @@ module store_test {
     val atStart = newStore(Map(1 -> "a"))
     val firstBegan = storeAfterBegin(atStart, 1, singleKeyRange(1))
     val bothBegan = storeAfterBegin(firstBegan, 2, singleKeyRange(1))
-    val firstAsked = storeAfterRequest(bothBegan, 1, firstRequest)
-    val bothAsked = storeAfterRequest(firstAsked, 2, secondRequest)
-    storeAfterCommit(bothAsked, 1)
+    storeAfterCommit(storeAfterCommit(bothBegan, 1, firstRequest), 2, secondRequest)
   }
 
-  // Both transactions watch key 1. So the second one cannot commit, and it writes
-  // nothing.
+  // Both transactions watch key 1. So the second one is aborted, and it writes nothing.
   run secondTransactionFailsTest = {
-    val store = storeAfterFirstCommits(Set(singleKeyRange(1)))
-    val afterAbort = storeAfterAbort(store, Set(2))
+    val store = storeAfterBothCommit(Set(singleKeyRange(1)))
     assert(and {
-      not(canCommit(store, 2)),
-      afterAbort.content == Map(1 -> "b"),
-      afterAbort.abortedIds == Set(2),
+      statusIn(store, 1) == Committed,
+      statusIn(store, 2) == Aborted,
+      store.content == Map(1 -> "b"),
     })
   }
 
   // Both transactions watch nothing. So both commit, and the value of the second one
   // stays.
   run bothTransactionsCommitTest = {
-    val store = storeAfterFirstCommits(Set())
-    assert(canCommit(store, 2) and storeAfterCommit(store, 2).content == Map(1 -> "c"))
+    val store = storeAfterBothCommit(Set())
+    assert(statusIn(store, 2) == Committed and store.content == Map(1 -> "c"))
   }
 
   // One batch deletes all keys in a range, and then puts a new one there.
@@ -63,8 +59,16 @@ module store_test {
       { rangesToDelete: Set({ begin: 1, end: 3 }), valuesToPut: Map(2 -> "z") }
     val atStart = newStore(Map(1 -> "a", 2 -> "b", 3 -> "c"))
     val began = storeAfterBegin(atStart, 1, { begin: 1, end: 4 })
-    val asked = storeAfterRequest(began, 1, { batch: batch, watchedRanges: Set() })
-    assert(storeAfterCommit(asked, 1).content == Map(2 -> "z", 3 -> "c"))
+    val store = storeAfterCommit(began, 1, { batch: batch, watchedRanges: Set() })
+    assert(store.content == Map(2 -> "z", 3 -> "c"))
+  }
+
+  // A transaction may use only the keys of its range. The store refuses this request, and
+  // the transaction still runs.
+  run storeRefusesOtherKeysTest = {
+    val began = storeAfterBegin(newStore(Map(1 -> "a")), 1, singleKeyRange(1))
+    val request = { batch: batchThatPuts(Map(2 -> "b")), watchedRanges: Set() }
+    assert(storeAfterCommit(began, 1, request) == began)
   }
 }
 
@@ -90,25 +94,18 @@ module any_clients {
   }
 
   // WHO    the client of this transaction
-  // WHAT   asks to commit this batch
-  action clientRequestsCommit(
+  // WHAT   asks to commit this batch. The transaction is then committed or aborted.
+  action clientCommits(
     id: TransactionId, batch: WriteBatch, watchedRanges: Set[KeyRange]
-  ): bool = {
-    val request = { batch: batch, watchedRanges: watchedRanges }
-    all {
-      canRequestCommit(storeNow, id, request),
-      storeNow' = storeAfterRequest(storeNow, id, request),
-    }
-  }
+  ): bool =
+    storeNow' =
+      storeAfterCommit(storeNow, id, { batch: batch, watchedRanges: watchedRanges })
 
   // WHO    the store
-  // WHAT   commits a transaction if it can, or aborts it at any time
-  action storeEndsTransaction = {
+  // WHAT   aborts a transaction, for any reason
+  action storeAbortsTransaction = {
     nondet id = storeNow.runningTransactions.keys().oneOf()
-    any {
-      all { canCommit(storeNow, id), storeNow' = storeAfterCommit(storeNow, id) },
-      storeNow' = storeAfterAbort(storeNow, Set(id)),
-    }
+    storeNow' = storeAfterAbort(storeNow, Set(id))
   }
 }
 
@@ -132,20 +129,20 @@ module on_call {
 
   action start = storeNow' = newStore(DOCTORS.mapBy(_ => "on call"))
   action step =
-    any { clientBeginsTransaction, doctorLeavesOrComesBack, storeEndsTransaction }
+    any { clientBeginsTransaction, doctorLeavesOrComesBack, storeAbortsTransaction }
 
   action doctorLeavesOrComesBack = {
     nondet id = storeNow.runningTransactions.keys().oneOf()
     nondet doctor = DOCTORS.oneOf()
-    val snapshot = storeNow.runningTransactions.get(id).snapshot
+    val snapshot = contentSeenBy(storeNow, id)
     val leaves = batchThatDeletes(Set(singleKeyRange(doctor)))
     val comesBack = batchThatPuts(Map(doctor -> "on call"))
     any {
       all {
         snapshot.keys() == DOCTORS,
-        clientRequestsCommit(id, leaves, if (WATCH_READS) Set(BOTH_KEYS) else Set()),
+        clientCommits(id, leaves, if (WATCH_READS) Set(BOTH_KEYS) else Set()),
       },
-      clientRequestsCommit(id, comesBack, Set()),
+      clientCommits(id, comesBack, Set()),
     }
   }
 }
@@ -182,14 +179,14 @@ module moving_item {
 
   action start = all { storeNow' = newStore(Map(1 -> "item")), found' = Map() }
   action step = any {
-    all { any { clientBeginsTransaction, storeEndsTransaction }, found' = found },
+    all { any { clientBeginsTransaction, storeAbortsTransaction }, found' = found },
     readerLooksOrItemMoves,
   }
 
   action readerLooksOrItemMoves = {
     nondet id = storeNow.runningTransactions.keys().oneOf()
     nondet place = PLACES.oneOf()
-    val snapshot = storeNow.runningTransactions.get(id).snapshot
+    val snapshot = contentSeenBy(storeNow, id)
     val whatReaderSees = if (LOOK_AT == "snapshot") snapshot else storeNow.content
     val movesItem = { rangesToDelete: Set(BOTH_KEYS), valuesToPut: Map(place -> "item") }
     any {
@@ -200,7 +197,7 @@ module moving_item {
       },
       all {
         id != 1,
-        clientRequestsCommit(id, movesItem, Set()),
+        clientCommits(id, movesItem, Set()),
         found' = found,
       },
     }
@@ -243,7 +240,7 @@ module job_queue {
     all { storeNow' = newStore(JOBS.mapBy(_ => "free")), jobTriedBy' = Map() }
   action step = any {
     all {
-      any { clientBeginsTransaction, storeEndsTransaction },
+      any { clientBeginsTransaction, storeAbortsTransaction },
       jobTriedBy' = jobTriedBy,
     },
     workerTakesJob,
@@ -252,11 +249,11 @@ module job_queue {
   action workerTakesJob = {
     nondet worker = storeNow.runningTransactions.keys().oneOf()
     nondet job = JOBS.oneOf()
-    val snapshot = storeNow.runningTransactions.get(worker).snapshot
+    val snapshot = contentSeenBy(storeNow, worker)
     val takesJob = batchThatPuts(Map(job -> "taken"))
     all {
       snapshot.get(job) == "free",
-      clientRequestsCommit(worker, takesJob,
+      clientCommits(worker, takesJob,
         if (WATCH_JOB) Set(singleKeyRange(job)) else Set()),
       jobTriedBy' = jobTriedBy.put(worker, job),
     }
@@ -292,25 +289,25 @@ module drop_table {
 
   action start = storeNow' = newStore(Map())
   action step =
-    any { clientBeginsTransaction, clientChangesTable, storeEndsTransaction }
+    any { clientBeginsTransaction, clientChangesTable, storeAbortsTransaction }
 
   action clientChangesTable = {
     nondet id = storeNow.runningTransactions.keys().oneOf()
-    val snapshot = storeNow.runningTransactions.get(id).snapshot
+    val snapshot = contentSeenBy(storeNow, id)
     val createsTable = batchThatPuts(Map(TABLE_KEY -> "table"))
     val addsRow = batchThatPuts(Map(ROW_KEY -> "row"))
     val dropsTable = batchThatDeletes(
       if (WHOLE_RANGE) Set(BOTH_KEYS)
       else snapshot.keys().map(key => singleKeyRange(key)))
     any {
-      clientRequestsCommit(id, createsTable, Set()),
+      clientCommits(id, createsTable, Set()),
       // A row needs the table. So this watches the key of the table.
       all {
         snapshot.keys().contains(TABLE_KEY),
-        clientRequestsCommit(id, addsRow, Set(singleKeyRange(TABLE_KEY))),
+        clientCommits(id, addsRow, Set(singleKeyRange(TABLE_KEY))),
       },
       // This watches nothing. So no change by another client can keep it from committing.
-      clientRequestsCommit(id, dropsTable, Set()),
+      clientCommits(id, dropsTable, Set()),
     }
   }
 }

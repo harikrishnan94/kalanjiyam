@@ -1,7 +1,6 @@
 // MESSAGES: how groups move a shard when they can only send messages.
 //
-// Real model. messages_promises.qnt proves that it acts like the simple model in
-// moves.qnt.
+// Real model. messages_promises.qnt proves that it keeps the contract in moves.qnt.
 //
 // THE STORY
 //
@@ -40,9 +39,10 @@
 //
 // Each step here is one step of one group. transaction.qnt and raft.qnt show that a group
 // can do this. So before the leader tells another group anything, it asks a majority
-// whether it is still the leader, and it tells only what is committed.
+// whether it is still the leader, and it tells only what is visible in log.qnt.
 //
-// When a group answers a caller, it can use only what it knows itself. Suppose that it
+// moves.qnt says what a group answers to a caller who asks it for the shard, see
+// answerToCaller. The group can use only what it knows itself. Suppose that it
 // has accepted an offer, but does not know yet whether the old group has released the
 // shard. Then it first sends AcceptOffer again. The answer says whether the caller must
 // wait.
@@ -52,8 +52,8 @@
 // - A message for a group finds it at some time, also if its members have changed. So a
 //   process that has left must be able to say who is in the group now.
 // - The content and the entries inside a shard stay as they are from ShardReleased on. So
-//   it makes no difference when the new group copies them. transaction_promises.qnt and
-//   promises.qnt show this for the content.
+//   it makes no difference when the new group copies them. transaction_refinement.qnt
+//   shows this for the content: releasedContentStays.
 // - The group that has a ROUTE entry can change too, because the shard above can move. It
 //   takes its entries along. A group that no longer serves the shard above does not
 //   answer UpdateRouteEntry, and the next one does.
@@ -235,7 +235,9 @@ module messages {
   //        stands for a merge with a shard that has a higher version, or for another
   //        change of the shard inside of its group.
   // WHEN   the last move is over
-  // NOTE   The ROUTE entries do not change. So the ones that are right stay right.
+  // NOTE   The ROUTE entries do not change. So the ones that are right stay right. With
+  //        one shard, an open offer that still holds would do no harm. But after a
+  //        merge, the offered shard is no longer there.
   action shardGetsHigherVersion(id: int, newVersion: int): bool = {
     val group = groups.get(id)
     all {
@@ -283,12 +285,15 @@ module messages {
   //          new group no longer waits for this reply.
   // WHEN   always. But to release the shard, all entries must be right. If not, a late
   //        message could still change them while the shard is on its way.
+  // NOTE   stillWantsToMove is the choice of the group. Its reasons are not here.
   action oldGroupReceivesAcceptance(
-    message: { from: int, to: int, offerNumber: int, answerNumber: int }
+    message: { from: int, to: int, offerNumber: int, answerNumber: int },
+    stillWantsToMove: bool
   ): bool = {
     val oldGroup = groups.get(message.to)
     val receiver = { newGroup: message.from, answerNumber: message.answerNumber }
     val offerStillHolds = oldGroup.openOffer == message.offerNumber
+    val releasesShard = stillWantsToMove and canOfferShard(oldGroup)
     val wasReleasedForThis = oldGroup.releasedTo == receiver
     val released = ShardReleased({ from: message.to, to: message.from,
       answerNumber: message.answerNumber, shardVersion: oldGroup.shardVersion })
@@ -297,12 +302,13 @@ module messages {
     any {
       all {
         offerStillHolds,
-        canOfferShard(oldGroup),
+        releasesShard,
         groupActs(message.to, { ...oldGroup, releasedTo: receiver, openOffer: 0 },
           Set(released)),
       },
       all {
         offerStillHolds,
+        not(releasesShard),
         groupActs(message.to, { ...oldGroup, openOffer: 0 }, Set(withdrawn)),
       },
       all {
@@ -347,9 +353,8 @@ module messages {
   // WHEN   the new entry is newer than the old one. If it is the same, the group only
   //        answers again, because its first answer can be lost.
   // NOTE   The message is for all keys of the shard. Each time it arrives, the entry of
-  //        one key is updated. The model does not say which group has this entry.
-  action routeEntryIsUpdated(newEntry: RouteEntry): bool = {
-    nondet key = routeEntries.keys().oneOf()
+  //        this one key is updated. The model does not say which group has this entry.
+  action routeEntryIsUpdated(newEntry: RouteEntry, key: int): bool = {
     val oldEntry = routeEntries.get(key)
     val isTheSame = oldEntry == newEntry
     val shardIsNewer = oldEntry.shardVersion < newEntry.shardVersion
@@ -412,17 +417,19 @@ module messages {
 
   // ===== 6. THE NETWORK =====
 
-  // A message arrives. Here m is what is in the message.
-  action receiveMessage(message: Message): bool = match message {
-    | OfferShard(m) => newGroupReceivesOffer(m)
-    | AcceptOffer(m) => oldGroupReceivesAcceptance(m)
-    | ShardReleased(m) => newGroupReceivesShard(m)
-    | OfferWithdrawn(m) => newGroupReceivesWithdrawal(m)
-    | UpdateRouteEntry(m) => routeEntryIsUpdated(m)
-    | RouteEntryUpdated(m) => newGroupReceivesEntryUpdated(m)
-    | AllEntriesUpdated(m) => oldGroupDeletesCopy(m)
-    | OldCopyDeleted(m) => newGroupReceivesCopyDeleted(m)
-  }
+  // A message arrives. Here m is what is in the message. The other two say what the
+  // message itself does not say. Each one counts only for one kind of message.
+  action receiveMessage(message: Message, stillWantsToMove: bool, key: int): bool =
+    match message {
+      | OfferShard(m) => newGroupReceivesOffer(m)
+      | AcceptOffer(m) => oldGroupReceivesAcceptance(m, stillWantsToMove)
+      | ShardReleased(m) => newGroupReceivesShard(m)
+      | OfferWithdrawn(m) => newGroupReceivesWithdrawal(m)
+      | UpdateRouteEntry(m) => routeEntryIsUpdated(m, key)
+      | RouteEntryUpdated(m) => newGroupReceivesEntryUpdated(m)
+      | AllEntriesUpdated(m) => oldGroupDeletesCopy(m)
+      | OldCopyDeleted(m) => newGroupReceivesCopyDeleted(m)
+    }
 
   // A message gets lost. Nobody receives it, unless someone sends it again.
   action networkLosesMessage(message: Message): bool = all {

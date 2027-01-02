@@ -10,8 +10,8 @@
 // committed, the content must be the first content with the batch of 2, and then the
 // batch of 1.
 //
-// The other proofs cannot show this. They compare a more real model with the store. So
-// they do not notice if the store itself is wrong.
+// The other proofs cannot show this. They compare the cluster with the store. So they do
+// not notice if the store itself is wrong.
 module store_promises {
   import pezhai.* from "./pezhai"
   import store.* from "./store"
@@ -31,11 +31,10 @@ module store_promises {
 
   var currentStore: Store
 
-  // What the clients have asked for, without the transactions that are aborted.
-  var requestsSent: TransactionId -> CommitRequest
-
-  // The committed transactions, in the order in which they committed.
-  var commitHistory: List[{ id: TransactionId, transaction: Transaction }]
+  // The committed transactions, in the order in which they committed, each with what its
+  // client has asked for.
+  type Commit = { id: TransactionId, transaction: Transaction, request: CommitRequest }
+  var commitHistory: List[Commit]
 
   // How many transactions were committed when each transaction began.
   var commitsBeforeBegin: TransactionId -> int
@@ -43,8 +42,8 @@ module store_promises {
   // The content after the first transactions of the history, up to this count.
   def contentAfterCommits(count: int): KeyValues =
     // Starts with the first content, and writes one batch after the other.
-    commitHistory.slice(0, count).foldl(FIRST_CONTENT, (content, done) =>
-      contentAfterBatch(content, requestsSent.get(done.id).batch))
+    commitHistory.slice(0, count).foldl(FIRST_CONTENT, (content, commit) =>
+      contentAfterBatch(content, commit.request.batch))
 
   // ===== 3. THE PROMISES =====
 
@@ -71,16 +70,17 @@ module store_promises {
   // So if each transaction watches all that it reads, the result is the same as if they
   // ran one after the other.
   val watchedRangesUnchangedAtCommit = commitHistory.indices().forall(i => {
-    val id = commitHistory[i].id
-    val contentAtBegin = contentAfterCommits(commitsBeforeBegin.get(id))
+    val contentAtBegin =
+      contentAfterCommits(commitsBeforeBegin.get(commitHistory[i].id))
     // Positions start at 0. So i transactions have committed before this one.
     val contentJustBeforeCommit = contentAfterCommits(i)
-    requestsSent.get(id).watchedRanges.forall(watched =>
+    commitHistory[i].request.watchedRanges.forall(watched =>
       rangeIsUnchanged(watched, contentAtBegin, contentJustBeforeCommit))
   })
 
   // Each transaction that has begun is running, committed, or aborted, and never two of
-  // these. A committed one is in the history, and its client has asked for it.
+  // these. A committed one is in the history, so its client has asked for it. If a client
+  // may ask to commit, then this call ends the transaction, so the client gets an answer.
   val everyTransactionHasOneStatus = {
     val runningIds = currentStore.runningTransactions.keys()
     val committedIds = currentStore.committedIds
@@ -90,32 +90,11 @@ module store_promises {
       committedIds.intersect(abortedIds) == Set(),
       runningIds.intersect(committedIds.union(abortedIds)) == Set(),
       committedIds == commitHistory.indices().map(i => commitHistory[i].id),
-      committedIds.subseteq(requestsSent.keys()),
+      runningIds.forall(id =>
+        possibleRequests(ALL_KEYS, VALUE_OF_CLIENT.get(id)).forall(request =>
+          canCommit(currentStore, id, request) implies
+            statusIn(storeAfterCommit(currentStore, id, request), id) != Running)),
     }
-  }
-
-  // isAllowedStoreStep refuses three kinds of wrong steps: a commit that is not possible,
-  // a request that is not possible, and a second begin after the end. The other proofs
-  // compare with this check, and not with the steps. So a mistake in it would make them
-  // worthless.
-  val storeStepCheckIsExact = and {
-    currentStore.runningTransactions.keys().forall(id => and {
-      // It allows a commit exactly when the transaction can commit.
-      isAllowedStoreStep(currentStore, storeAfterCommit(currentStore, id)) ==
-        canCommit(currentStore, id),
-      // It allows a request exactly when the client can send it. But if the transaction
-      // already has this request, or both are NO_REQUEST, then nothing changes. That is
-      // always allowed.
-      possibleRequests(ALL_KEYS, VALUE_OF_CLIENT.get(id)).forall(request => {
-        val changesNothing =
-          currentStore.runningTransactions.get(id).commitRequest == request
-        isAllowedStoreStep(currentStore, storeAfterRequest(currentStore, id, request)) ==
-          (canRequestCommit(currentStore, id, request) or changesNothing)
-      }),
-    }),
-    // A transaction that has ended never begins again.
-    currentStore.committedIds.union(currentStore.abortedIds).forall(id =>
-      not(isAllowedStoreStep(currentStore, storeAfterBegin(currentStore, id, ALL_KEYS)))),
   }
 
   val allPromisesHold = and {
@@ -123,60 +102,53 @@ module store_promises {
     readsShowOneMoment,
     watchedRangesUnchangedAtCommit,
     everyTransactionHasOneStatus,
-    storeStepCheckIsExact,
   }
 
   // ===== 4. THE STEPS THAT THE CHECKER TRIES =====
 
   action start = all {
     currentStore' = newStore(FIRST_CONTENT),
-    requestsSent' = Map(),
     commitHistory' = [],
     commitsBeforeBegin' = Map(),
   }
 
   action step = any {
     aTransactionBegins,
-    aClientRequestsCommit,
-    aTransactionCommits,
+    aClientCommits,
     aTransactionAborts,
   }
 
-  // The next transaction begins, for any range of the keys.
+  // A transaction begins, for any range of the keys. This also tries the ids that are
+  // used already. The store must refuse those, so that nothing changes.
   action aTransactionBegins = {
-    val id = commitsBeforeBegin.keys().size() + 1
+    val usedIds = commitsBeforeBegin.keys()
+    nondet id = 1.to(usedIds.size() + 1).oneOf()
     nondet begin = keysInRange(ALL_KEYS).oneOf()
     nondet end = keysInRange(ALL_KEYS).map(key => key + 1).oneOf()
     all {
       id <= CLIENT_COUNT,
       begin < end,
       currentStore' = storeAfterBegin(currentStore, id, { begin: begin, end: end }),
-      requestsSent' = requestsSent,
       commitHistory' = commitHistory,
-      commitsBeforeBegin' = commitsBeforeBegin.put(id, commitHistory.length()),
+      commitsBeforeBegin' =
+        if (usedIds.contains(id)) commitsBeforeBegin
+        else commitsBeforeBegin.put(id, commitHistory.length()),
     }
   }
 
-  action aClientRequestsCommit = {
+  // A client asks to commit. If the store says "committed", this goes into the history.
+  action aClientCommits = {
     nondet id = currentStore.runningTransactions.keys().oneOf()
     nondet request = possibleRequests(ALL_KEYS, VALUE_OF_CLIENT.get(id)).oneOf()
-    all {
-      canRequestCommit(currentStore, id, request),
-      currentStore' = storeAfterRequest(currentStore, id, request),
-      requestsSent' = requestsSent.put(id, request),
-      commitHistory' = commitHistory,
-      commitsBeforeBegin' = commitsBeforeBegin,
+    val storeAfterwards = storeAfterCommit(currentStore, id, request)
+    val commit = {
+      id: id, transaction: currentStore.runningTransactions.get(id), request: request
     }
-  }
-
-  action aTransactionCommits = {
-    nondet id = currentStore.runningTransactions.keys().oneOf()
-    val transaction = currentStore.runningTransactions.get(id)
     all {
-      canCommit(currentStore, id),
-      currentStore' = storeAfterCommit(currentStore, id),
-      requestsSent' = requestsSent,
-      commitHistory' = commitHistory.append({ id: id, transaction: transaction }),
+      currentStore' = storeAfterwards,
+      commitHistory' =
+        if (statusIn(storeAfterwards, id) == Committed) commitHistory.append(commit)
+        else commitHistory,
       commitsBeforeBegin' = commitsBeforeBegin,
     }
   }
@@ -185,7 +157,6 @@ module store_promises {
     nondet id = currentStore.runningTransactions.keys().oneOf()
     all {
       currentStore' = storeAfterAbort(currentStore, Set(id)),
-      requestsSent' = mapWithoutKey(requestsSent, id),
       commitHistory' = commitHistory,
       commitsBeforeBegin' = commitsBeforeBegin,
     }

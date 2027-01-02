@@ -1,14 +1,28 @@
-// TRANSACTION PROMISES: the transactions of a real group are as simple as they look.
+// TRANSACTION PROMISES: the seven promises for the transactions of one group.
 //
-// Proof for transaction.qnt: it acts like the simple group in group.qnt. kalanjiyam.qnt
-// then uses only the simple one.
+// Proof for transaction.qnt. These seven are all that this file proves:
+//
+//   a) A committed write never gets lost.          committedWritesNeverGetLost
+//   b) A write that is not committed is            uncommittedWritesAreInvisible
+//      invisible to all others.
+//   c) Each transaction that begins sees all       newTransactionsSeeCommittedWrites
+//      committed writes.
+//   d) A write is durable, then visible, and       durableThenVisibleThenAnswered
+//      only then the client gets the answer.
+//   e) A durable write survives if the leader      durableWritesSurviveTheLeader
+//      fails.
+//   f) A transaction commits only if nothing       commitsHaveNoConflict
+//      that it watches has changed.
+//   g) An aborted transaction never commits.       abortedTransactionsNeverCommit
 //
 // HOW THE PROOF WORKS
 //
-// The checker tries every order of steps for a few clients, keys, new leaders, and
-// changes of the shards. After each step, it looks at the group from outside
-// (asSimpleGroup), and compares this with how the group looked one step before
-// (stateBefore). The change between the two must be one that the simple group can make.
+// The checker tries every order of the steps in transaction_steps.qnt. After each step,
+// it checks the seven promises on the real group itself. Some of them compare it with how
+// it was one step before.
+//
+// The seven promises say nothing about the shards, and nothing about the simple group in
+// group.qnt. Both are in transaction_refinement.qnt.
 //
 // The sizes of each proof are at the end.
 module transaction_promises {
@@ -16,260 +30,156 @@ module transaction_promises {
   import log.* from "./log"
   import store.* from "./store"
   import clients.* from "./clients"
-  import group.* from "./group"
   import transaction.* from "./transaction"
+  // The steps, and the sizes that each proof at the end sets. Without the export, the
+  // proofs at the end could not use them.
+  import transaction_steps.* from "./transaction_steps"
+  export transaction_steps.*
 
-  // ===== 1. THE SIZES: each proof at the end sets them =====
+  // ===== 1. HOW THE GROUP WAS ONE STEP BEFORE: only the proof remembers this =====
 
-  const CLIENT_COUNT: int
-  const ALL_KEYS: KeyRange
-  // At most this many new leaders follow the first one. The checker needs an end to this.
-  const MAX_NEW_LEADERS: int
-  // The group changes its shards at most this many times. The checker needs an end to
-  // this too.
-  const MAX_SHARD_CHANGES: int
-  // Whether these changes include those of ROUTE entries and of tree levels.
-  const WITH_LEVEL_CHANGES: bool
+  // The transactions that had begun one step before, each with its snapshot.
+  var snapshotsBefore: TransactionId -> KeyValues
+  // Which of them were committed, and which were aborted.
+  var committedBefore: Set[TransactionId]
+  var abortedBefore: Set[TransactionId]
+  // The entries that were durable.
+  var durableEntriesBefore: List[LogEntry]
 
-  // ===== 2. EXAMPLE CONTENT =====
+  // ===== 2. QUESTIONS THAT THE PROMISES NEED =====
 
-  // What the group has at the start.
-  pure val FIRST_CONTENT = keysInRange(ALL_KEYS).mapBy(_ => "first")
-  // What a shard has when it comes from another group. Only its first key has a value. So
-  // old content that comes back at another key would show.
-  pure def contentFromOtherGroup(shard: KeyRange): KeyValues = Map(shard.begin -> "moved")
-  // One ROUTE entry that changes in a higher shard.
-  pure def changedRouteEntry(key: Key): KeyValues = Map(key -> "routed")
+  def committedIds: Set[TransactionId] =
+    transactions.keys().filter(id => isCommitted(id))
 
-  // ===== 3. WHAT THE PROOF REMEMBERS: the real group does not have these =====
+  // A transaction that is not committed and not running is aborted.
+  def abortedIds: Set[TransactionId] =
+    transactions.keys().filter(id => not(isCommitted(id)) and not(isRunning(id)))
 
-  // What the group looked like one step before.
-  var stateBefore: Group
-  // How many entries were committed one step before.
-  var committedCountBefore: int
-  // The last request that the client of each transaction has sent.
-  var requestsSent: TransactionId -> CommitRequest
-  // How often the group has changed its shards so far.
-  var shardChangesSoFar: int
+  // The transactions that began in the last step.
+  def newTransactions: Set[TransactionId] =
+    transactions.keys().exclude(snapshotsBefore.keys())
 
-  // ===== 4. WHAT THE REAL GROUP LOOKS LIKE FROM OUTSIDE =====
+  // ===== 3. THE SEVEN PROMISES: true after every step =====
 
-  // The simple group that it looks like. There, a transaction has asked to commit as soon
-  // as its write is in the log.
-  def asSimpleGroup: Group = {
-    val allIds = transactions.keys()
-    val runningIds = allIds.filter(id => isRunning(id))
-    val committed = allIds.filter(id => isCommitted(id))
-    {
-      content: contentAfterEntries(committedEntries(log)),
-      runningTransactions: runningIds.mapBy(id => {
-        allowedRange: transactions.get(id).shard,
-        snapshot: transactions.get(id).snapshot,
-        commitRequest:
-          if (logHasWriteOf(log.entries, id)) requestsSent.get(id) else NO_REQUEST,
-      }),
-      committedIds: committed,
-      abortedIds: allIds.exclude(runningIds).exclude(committed),
-    }
-  }
-
-  // Whether the last step was a change that the group makes without a client: a shard
-  // arrives, or a ROUTE entry changes. A release, a split, or a merge is not here. It
-  // changes no content, and only aborts transactions. isAllowedStoreStep allows that.
-  def groupHasChangedItself: bool = {
-    // The entry that was committed in this step. Places in the log start with 0, so the
-    // old count is the place of this entry.
-    val entry = log.entries[committedCountBefore]
-    // A new shard gets the content that came for it, and no transaction used its keys.
-    def receivesShard(groupBefore) = entry.shardsRemoved == Set() and
-      entry.shardsAdded.exists(shard => and {
-        noTransactionUsesRange(groupBefore, shard),
-        asSimpleGroup ==
-          groupAfterReceivingShard(groupBefore, shard, contentFromOtherGroup(shard)),
-      })
-    // A ROUTE entry changes. In the same step, a shard can be added or removed, because
-    // the tree gets one more level or one less.
-    val changesRouteEntry = keysInRange(ALL_KEYS).exists(key => {
-      val afterRouteChange =
-        groupAfterOwnWrite(stateBefore, batchThatPuts(changedRouteEntry(key)))
-      or {
-        receivesShard(afterRouteChange),
-        entry.shardsAdded == Set() and asSimpleGroup == afterRouteChange,
+  // a) A committed write never gets lost. The answer stays "committed", and the log has
+  // the write on disk, just as the client has sent it. It is there only once: a second
+  // time could replace a newer write of someone else, and then that one would be lost.
+  val committedWritesNeverGetLost = and {
+    committedBefore.subseteq(committedIds),
+    committedIds.forall(id => {
+      val places = log.entries.indices().filter(i => log.entries[i].transactionId == id)
+      and {
+        places.size() == 1,
+        places.forall(i => i < log.durableCount and
+          log.entries[i].batch == requestsSent.get(id).batch),
       }
+    }),
+  }
+
+  // b) No transaction sees a write that is not committed: one that still waits, one that
+  // is only durable, or one that is aborted. And what a transaction sees never changes.
+  // This looks for values. A delete leaves no value behind. But if a transaction sees a
+  // delete too early, it misses a committed write, and the next promise notices that.
+  val uncommittedWritesAreInvisible = and {
+    newTransactions.forall(reader => {
+      val snapshot = transactions.get(reader).snapshot
+      // Each client writes another value, so a value tells who has written it.
+      transactions.keys().forall(writer =>
+        snapshot.keys().exists(key => snapshot.get(key) == VALUE_OF_CLIENT.get(writer))
+          implies isCommitted(writer))
+    }),
+    snapshotsBefore.keys().forall(id =>
+      transactions.get(id).snapshot == snapshotsBefore.get(id)),
+  }
+
+  // c) A transaction that begins sees every committed write. So for each key, it sees
+  // what the last visible entry that writes this key has left there.
+  val newTransactionsSeeCommittedWrites = newTransactions.forall(reader => {
+    val visible = visibleEntries(log)
+    keysInRange(transactions.get(reader).shard).forall(key => {
+      def writesKey(i) = or {
+        visible[i].batch.valuesToPut.keys().contains(key),
+        visible[i].batch.rangesToDelete.exists(deleted => rangeHasKey(deleted, key)),
+      }
+      val writes = visible.indices().filter(i => writesKey(i))
+      writes.forall(last => writes.forall(i => i <= last) implies
+        rangeIsUnchanged({ begin: key, end: key + 1 },
+          visible[last].batch.valuesToPut, transactions.get(reader).snapshot))
     })
-    receivesShard(stateBefore) or (WITH_LEVEL_CHANGES and changesRouteEntry)
-  }
-
-  // ===== 5. THE PROMISES: true after every step =====
-
-  // Each step is one that the simple group can make: a step of a transaction, or a change
-  // that the group makes itself. So kalanjiyam.qnt can use group.qnt in place of this.
-  val everyStepIsAGroupStep = or {
-    isAllowedStoreStep(stateBefore, asSimpleGroup),
-    log.committedCount > committedCountBefore and groupHasChangedItself,
-  }
-
-  // A transaction runs only while the group has its shard. kalanjiyam.qnt needs this:
-  // once the group has released a shard, no transaction changes it.
-  val transactionsRunOnlyInTheirShard = {
-    val committedShards = shardsAfterEntries(committedEntries(log))
-    asSimpleGroup.runningTransactions.keys().forall(id =>
-      committedShards.contains(
-        asSimpleGroup.runningTransactions.get(id).allowedRange))
-  }
-
-  // Each write in the log is the batch that its client has sent.
-  val logHasWritesAsSent = log.entries.indices().forall(i => {
-    val entry = log.entries[i]
-    entry.transactionId == NO_TRANSACTION or
-      entry.batch == requestsSent.get(entry.transactionId).batch
   })
 
-  // A new leader aborts each older transaction whose write is not in the log: the client
-  // has not sent it, or it got lost. The data is right without this too. But a client
-  // must not wait for something that can never happen.
-  val newLeaderAbortsOldTransactions =
-    asSimpleGroup.runningTransactions.keys().forall(id => or {
-      logHasWriteOf(log.entries, id),
-      transactions.get(id).leaderTerm == log.leaderTerm,
-    })
+  // d) First a write is durable, then it is visible, and only then the client hears that
+  // the transaction is committed. So what is visible now was durable one step before. The
+  // second part only repeats isCommitted, to notice if someone changes it.
+  val durableThenVisibleThenAnswered = and {
+    log.visibleCount <= durableEntriesBefore.length(),
+    transactions.keys().forall(id =>
+      isCommitted(id) implies logHasWriteOf(visibleEntries(log), id)),
+  }
 
-  // Each entry that changes the shards fits to the shards that the group has before it.
-  // So no two shards share a key, a split or a merge keeps all keys, and nothing is
-  // written to a key that is in no shard. So once the group has released a shard, it no
-  // longer changes it.
-  val shardsInLogFitTogether = log.entries.indices().forall(i => {
-    val entry = log.entries[i]
-    val shardsBefore = shardsAfterEntries(log.entries.slice(0, i))
-    val remainingShards = shardsBefore.exclude(entry.shardsRemoved)
-    def keysOf(shards) = shards.map(shard => keysInRange(shard)).flatten()
-    val writtenKeys =
-      keysOf(entry.batch.rangesToDelete).union(entry.batch.valuesToPut.keys())
+  // e) No step loses a durable write. The same is true if the leader fails now, even if
+  // nobody knows yet that the write is durable. The next leader can make it visible, and
+  // until then its client never hears that the transaction is aborted. No proof here says
+  // how long that takes.
+  val durableWritesSurviveTheLeader = {
+    val logOfNextLeader = logAfterLeaderChange(log)
     and {
-      entry.shardsRemoved.subseteq(shardsBefore),
-      // A new shard shares no key with a shard that stays.
-      remainingShards.forall(shard => entry.shardsAdded.forall(newShard =>
-        keysInRange(shard).intersect(keysInRange(newShard)) == Set())),
-      // A split or a merge keeps all keys.
-      or {
-        entry.shardsRemoved == Set(),
-        entry.shardsAdded == Set(),
-        keysOf(entry.shardsRemoved) == keysOf(entry.shardsAdded),
-      },
-      writtenKeys.subseteq(keysOf(remainingShards.union(entry.shardsAdded))),
+      durableEntriesBefore.length() <= log.durableCount,
+      durableEntries(log).slice(0, durableEntriesBefore.length()) == durableEntriesBefore,
+      durableEntries(logOfNextLeader) == durableEntries(log),
+      visibleEntries(logOfNextLeader) == visibleEntries(log),
+      canBeVisibleUpTo(logOfNextLeader, log.durableCount),
+      transactions.keys().forall(id => logHasWriteOf(durableEntries(log), id) implies
+        isCommitted(id) or isRunning(id)),
     }
+  }
+
+  // f) A transaction commits only if nothing that it watches has changed. So right before
+  // its write, each watched range is as in its snapshot. If a transaction watches all
+  // that it reads, then it has the same effect as if it ran at this moment, alone. This
+  // compares values. So a range that has changed and changed back counts as unchanged.
+  val commitsHaveNoConflict = visibleEntries(log).indices().forall(i => {
+    val id = log.entries[i].transactionId
+    val contentJustBefore = contentAfterEntries(log.entries.slice(0, i))
+    id == NO_TRANSACTION or requestsSent.get(id).watchedRanges.forall(watched =>
+      rangeIsUnchanged(watched, transactions.get(id).snapshot, contentJustBefore))
   })
+
+  // g) An aborted transaction never commits: it stays aborted. When a client hears
+  // "aborted", it can do its work again. If the first try could still commit, the work
+  // would be done twice.
+  val abortedTransactionsNeverCommit = abortedBefore.subseteq(abortedIds)
 
   val allPromisesHold = and {
-    everyStepIsAGroupStep,
-    transactionsRunOnlyInTheirShard,
-    logHasWritesAsSent,
-    newLeaderAbortsOldTransactions,
-    shardsInLogFitTogether,
+    committedWritesNeverGetLost,
+    uncommittedWritesAreInvisible,
+    newTransactionsSeeCommittedWrites,
+    durableThenVisibleThenAnswered,
+    durableWritesSurviveTheLeader,
+    commitsHaveNoConflict,
+    abortedTransactionsNeverCommit,
   }
 
-  // ===== 6. THE STEPS THAT THE CHECKER TRIES =====
+  // ===== 4. THE STEPS: those of transaction_steps.qnt, and what to remember =====
 
-  // At the start, the group has all keys in one shard.
-  action start = {
-    val firstEntry = {
-      transactionId: NO_TRANSACTION, batch: batchThatPuts(FIRST_CONTENT),
-      shardsRemoved: Set(), shardsAdded: Set(ALL_KEYS),
-    }
-    all {
-      log' = newLog([firstEntry]),
-      transactions' = Map(),
-      stateBefore' = newStore(FIRST_CONTENT),
-      committedCountBefore' = 1,
-      requestsSent' = Map(),
-      shardChangesSoFar' = 0,
-    }
+  action start = all {
+    groupStarts,
+    snapshotsBefore' = Map(),
+    committedBefore' = Set(),
+    abortedBefore' = Set(),
+    durableEntriesBefore' = [FIRST_ENTRY],
   }
 
-  // Each step is one of these: a client does something, the log changes, or the group
-  // changes its shards.
   action step = all {
-    stateBefore' = asSimpleGroup,
-    committedCountBefore' = log.committedCount,
-    any {
-      all {
-        someClientActs,
-        shardChangesSoFar' = shardChangesSoFar,
-      },
-      all {
-        logChanges,
-        requestsSent' = requestsSent,
-        shardChangesSoFar' = shardChangesSoFar,
-      },
-      all {
-        shardChangesSoFar < MAX_SHARD_CHANGES,
-        someShardChanges,
-        requestsSent' = requestsSent,
-        shardChangesSoFar' = shardChangesSoFar + 1,
-      },
-    },
+    somethingHappens,
+    snapshotsBefore' = transactions.keys().mapBy(id => transactions.get(id).snapshot),
+    committedBefore' = committedIds,
+    abortedBefore' = abortedIds,
+    durableEntriesBefore' = durableEntries(log),
   }
-
-  action someClientActs = any {
-    {
-      // This also tries ids that are not new, to show that the leader refuses them.
-      nondet id = 1.to(transactions.keys().size() + 1).oneOf()
-      all {
-        id <= CLIENT_COUNT,
-        clientBeginsTransaction(id),
-        requestsSent' = requestsSent,
-      }
-    },
-    {
-      nondet id = transactions.keys().oneOf()
-      nondet request = possibleRequests(ALL_KEYS, VALUE_OF_CLIENT.get(id)).oneOf()
-      any {
-        all {
-          clientSendsWrite(id, request),
-          requestsSent' = requestsSent.put(id, request),
-        },
-        all { transactionEndsWithoutWrite(id), requestsSent' = requestsSent },
-      }
-    },
-  }
-
-  action logChanges = any {
-    nextEntryCommits,
-    all { log.leaderTerm <= MAX_NEW_LEADERS, newLeaderStarts },
-  }
-
-  // It tries every range of keys as a shard. The actions refuse those that do not fit.
-  action someShardChanges = {
-    nondet begin = keysInRange(ALL_KEYS).oneOf()
-    nondet end = keysInRange(ALL_KEYS).map(key => key + 1).oneOf()
-    nondet middleKey = keysInRange(ALL_KEYS).oneOf()
-    val shard = { begin: begin, end: end }
-    all {
-      begin < end,
-      any {
-        groupReleasesShard(shard),
-        groupReceivesShard(shard, contentFromOtherGroup(shard)),
-        groupSplitsShard(shard, middleKey),
-        groupMergesShards(
-          { begin: begin, end: middleKey }, { begin: middleKey, end: end }),
-        all { WITH_LEVEL_CHANGES, someLevelChanges(shard, middleKey) },
-      },
-    }
-  }
-
-  // The ROUTE entry of this key changes. If the key is not in the shard, the tree also
-  // gets one more level or one less: the shard is added or removed, and the entry is in
-  // another one. Any shard can stand for a higher one here, because the rules are the
-  // same for all.
-  action someLevelChanges(shard: KeyRange, key: Key): bool =
-    if (rangeHasKey(shard, key)) groupUpdatesRouteEntries(changedRouteEntry(key))
-    else any {
-      groupAddsTreeLevel(shard, contentFromOtherGroup(shard), changedRouteEntry(key)),
-      groupRemovesTreeLevel(shard, changedRouteEntry(key)),
-    }
 }
 
-// ===== 7. THE PROOFS: each one goes through every case for its sizes =====
+// ===== 5. THE PROOFS: each one goes through every case for its sizes =====
 
 // 4 clients on 1 key, and 2 new leaders.
 module transaction_clients {

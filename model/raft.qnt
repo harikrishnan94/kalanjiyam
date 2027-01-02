@@ -1,20 +1,24 @@
 // RAFT: how the processes of one group keep the same log.
 //
-// Real model. raft_promises.qnt proves that it acts like the simple log in log.qnt. All
-// other files use only that simple log.
+// Real model. raft_promises.qnt proves that it keeps the contract of the simple log in
+// log.qnt. All other files use only that simple log.
 //
 // THE STORY
 //
 // A group has a few processes. Each one is a replica: it has its own copy of the log of
 // the group. One process is the leader. Only the leader adds entries, and the others copy
-// them. An entry is committed once a majority of the processes has it. If the leader
-// fails, another process becomes the leader, and no committed entry gets lost.
+// them. An entry is durable once a majority of the processes has it. If the leader fails,
+// another process becomes the leader, and no durable entry gets lost.
 //
-//   process 1 (leader)    log: [A, B, C]     A and B are committed: at least 2 of 3
+//   process 1 (leader)    log: [A, B, C]     A and B are durable: at least 2 of 3
 //   process 2             log: [A, B]        have them. C still waits.
 //   process 3             log: [A]
 //
 // If process 2 becomes the leader now, C gets lost.
+//
+// The leader does not see the disks of the others. They must tell it what they have. So
+// an entry is durable first, and the leader learns of it later. Then it makes the entry
+// visible: from now on, it uses the entry in its answers.
 //
 // The members of the group can also change: a process can join or leave. Such a member
 // change waits in the log of the leader too, like an entry.
@@ -72,6 +76,11 @@ module raft {
   var memberChangePosition: int
   pure val NO_MEMBER_CHANGE = -1
 
+  // How many entries the real leader has made visible. An old leader has such a number
+  // too. The model leaves it out, because an old leader must ask a majority before it
+  // answers, and then it learns that it no longer leads.
+  var visibleCount: int
+
   // ===== 3. QUESTIONS ABOUT THE STATE: these change nothing =====
 
   // --- Majorities ---
@@ -125,7 +134,7 @@ module raft {
     possibleLeaderAnswers(process).forall(answer =>
       replicas.keys().contains(answer) and isRealLeader(answer))
 
-  // --- What is committed ---
+  // --- What is durable ---
 
   // Whether a majority has heard from this leader, and has this many of its entries.
   //
@@ -140,10 +149,10 @@ module raft {
     isMajority(group, processesWithEntries)
   }
 
-  // How many entries of this leader are committed. This asks for each place in its log:
+  // How many entries of this leader are durable. This asks for each place in its log:
   // does a majority have the log up to here? Then the answer is also yes for all places
-  // before it. So the number of these places is the number of committed entries.
-  def committedCount(leader: Process): int = {
+  // before it. So the number of these places is the number of durable entries.
+  def durableCount(leader: Process): int = {
     val positions = replicas.get(leader).log.indices()
     positions.filter(i => majorityHasEntries(replicas, leader, i + 1)).size()
   }
@@ -151,7 +160,7 @@ module raft {
   // --- Who can become the leader ---
 
   // Whether this voter accepts the candidate: the voter's log must not be newer. So a new
-  // leader always has every committed entry.
+  // leader always has every durable entry.
   //
   // Raft compares the term of the last entry. Here the term of the process does the same,
   // because a process gets a new term only together with the log of that leader.
@@ -197,6 +206,7 @@ module raft {
       not(startsShardMove and memberChangeWaits and isRealLeader(leader)),
       replicas' = replicas.set(leader, { ...replica, log: replica.log.append(entry) }),
       memberChangePosition' = memberChangePosition,
+      visibleCount' = visibleCount,
     }
   }
 
@@ -204,9 +214,11 @@ module raft {
   // WHAT   takes the leader and term of that process, and the first entries of its log,
   //        up to this count, in place of its own
   // WHEN   the leader is newer than the one it knows, or it gets more entries than it has
-  // NOTE   If the leader is newer, this log can get shorter. No committed entry gets
-  //        lost: a newer leader has all of them, and the majority that has elected it has
-  //        its whole log.
+  // NOTE   This is the step that makes an entry durable, if a majority has it now. Nobody
+  //        needs to notice it.
+  //        If the leader is newer, this log can get shorter. No durable entry gets lost:
+  //        a newer leader has all of them, and the majority that has elected it has its
+  //        whole log.
   action followerCopiesLog(follower: Process, leader: Process, count: int): bool = {
     val old = replicas.get(follower)
     val source = replicas.get(leader)
@@ -218,12 +230,31 @@ module raft {
       replicas' = replicas.set(follower,
         { ...source, log: source.log.slice(0, count) }),
       memberChangePosition' = memberChangePosition,
+      visibleCount' = visibleCount,
     }
   }
 
+  // WHO    the real leader
+  // WHAT   makes the next entry visible
+  // WHEN   a majority has told the leader that it has this entry. So the entry is
+  //        durable.
+  // NOTE   These messages can come late. So this step can happen at any time after the
+  //        entry is durable. If the leader fails first, the next leader makes the entry
+  //        visible.
+  action nextEntryBecomesVisible(leader: Process): bool = all {
+    isRealLeader(leader),
+    visibleCount < durableCount(leader),
+    replicas' = replicas,
+    memberChangePosition' = memberChangePosition,
+    visibleCount' = visibleCount + 1,
+  }
+
   // WHO    any process, with a majority that accepts it
-  // WHAT   becomes the leader, and this majority gets its whole log
-  // NOTE   A member change can wait in the log of the last leader. If the log of the new
+  // WHAT   becomes the leader, and this majority gets its whole log. Then all entries of
+  //        this log are durable, and the new leader makes them visible.
+  // NOTE   These can also be entries that were durable before, and the last leader has
+  //        failed before it noticed that.
+  //        A member change can wait in the log of the last leader. If the log of the new
   //        leader is too short to have this change, the change is lost. If not, the
   //        checker tries both: the change still waits, or it is lost. So the model allows
   //        more than a real group does.
@@ -241,11 +272,13 @@ module raft {
       replicas' = replicas.keys().mapBy(p =>
         if (majority.contains(p)) newReplica else replicas.get(p)),
       memberChangePosition' = newPosition,
+      visibleCount' = old.log.length(),
     }
   }
 
   // A process joins or leaves in two steps. First the leader puts the member change into
-  // its log. Then the change commits, and the process is a member, or no longer one.
+  // its log. Then a majority has the change, and the process is a member, or no longer
+  // one.
 
   // WHO    the real leader
   // WHAT   puts a member change at the end of its log, where it waits
@@ -260,6 +293,7 @@ module raft {
     not(isShardMovingAfter(replicas.get(leader).log)),
     replicas' = replicas,
     memberChangePosition' = replicas.get(leader).log.length(),
+    visibleCount' = visibleCount,
   }
 
   // WHO    a process that is not in the group
@@ -286,18 +320,22 @@ module raft {
   // WHO    the real leader, which must also be in the new group
   // WHAT   the waiting member change commits, and the group has its new members
   // WHEN   a majority of the NEW group has all entries before the member change, and all
-  //        entries that are committed already
+  //        entries that are durable already
   // NOTE   Entries behind the change can still wait. So clients that write all the time
   //        do not hold up the change.
   //        The change itself is not in the log of the model. So to have all entries
   //        before it stands for having the change.
+  //        The leader may not know yet that an entry behind the change is durable. In
+  //        Raft, the entries behind the change need a majority of the new group from the
+  //        beginning. So a real leader need not check this.
   action memberChangeCommits(leader: Process, newGroup: Replicas): bool = all {
     memberChangePosition != NO_MEMBER_CHANGE,
     isRealLeader(leader),
     newGroup.keys().contains(leader),
     majorityHasEntries(newGroup, leader, memberChangePosition),
-    majorityHasEntries(newGroup, leader, committedCount(leader)),
+    majorityHasEntries(newGroup, leader, durableCount(leader)),
     replicas' = newGroup,
     memberChangePosition' = NO_MEMBER_CHANGE,
+    visibleCount' = visibleCount,
   }
 }
